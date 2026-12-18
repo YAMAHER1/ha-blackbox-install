@@ -9,9 +9,11 @@ import zlib
 from contextlib import closing
 from datetime import datetime,timezone
 if __package__:
+    from .audit import Audit
     from .filtered import Filter,SOURCES
     from .capture import dump,scrub,text
 else:
+    from audit import Audit
     from filtered import Filter,SOURCES
     from capture import dump,scrub,text
 
@@ -44,6 +46,8 @@ def initial(db,start):
     return when,states
 
 def assemble(path,store,mark,hours,job):
+    if job.mode not in ("audit","github","local"):raise ValueError()
+    audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
     end=time.time()
     with closing(read(store)) as db:
@@ -62,7 +66,7 @@ def assemble(path,store,mark,hours,job):
             if hours not in (1,12,24,72):
                 raise ValueError("Период недоступен")
             start=end-hours*3600
-        meta=dict(schema=5,version="0.8.6",profile="github-filtered" if public else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+        meta=dict(schema=5,version="0.8.7",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
             generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
             legacy_events=0,loss=0,first=None,last=None,interruptions=0,
             limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -124,6 +128,7 @@ def assemble(path,store,mark,hours,job):
                 job.check()
                 if public and src not in SOURCES:continue
                 obj=decode(payload)
+                if audit:audit.snapshot(t,src,obj)
                 if public:
                     if src=="core":
                         obj=[{"version":obj.get("version")} ] if isinstance(obj,dict) else []
@@ -138,6 +143,7 @@ def assemble(path,store,mark,hours,job):
                 add("snapshots",t,dict(source=src,observed=t,baseline=t<=start,type=type(obj).__name__,snapshot=True))
                 for key,val in entries:
                     add("snapshots",t,dict(source=src,observed=t,key=key,value=val))
+            if audit:audit.prepare()
             job.phase="Запись событий"
             if total:
                 for seq,t,boot,kind,body in db.execute("""SELECT seq,received,boot,kind,body FROM events NOT INDEXED
@@ -156,6 +162,7 @@ def assemble(path,store,mark,hours,job):
                         d=scrub(d)
                         if kind in ("state_changed","call_service","automation_triggered","system_log_event","zha_event"):
                             meta["legacy_events"]+=1
+                    if audit:audit.observe(t,kind,d)
                     if public:kind,d=public.event(kind,d)
                     add("events",t,dict(seq=seq,received=t,boot=boot,event=kind,body=d))
                     job.done+=1
@@ -164,11 +171,12 @@ def assemble(path,store,mark,hours,job):
                 raise ValueError("Изменился состав записей")
             meta.update(events=total,complete=True,missing_start=not total or meta["first"]>start+65,
                         missing_end=not total or meta["last"]<end-65)
+            if audit:audit.write(out,meta,job)
             out.writestr("index.json",dump(meta))
         db.rollback()
     job.phase="Проверка частей"
     with zipfile.ZipFile(path) as z:
-        for p in meta["parts"]:
+        for p in meta["parts"]+meta.get("audit",[]):
             job.check()
             if hashlib.sha256(z.read(p["file"])).hexdigest()!=p["sha256"]:
                 raise ValueError("Контрольная сумма не совпала")

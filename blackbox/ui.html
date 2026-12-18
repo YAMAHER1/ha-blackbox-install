@@ -18,9 +18,14 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 #err{color:#ae4623;background:#fff0dd;padding:12px;border-radius:10px;margin-bottom:12px;position:sticky;top:6px;z-index:2}#marks>.row{border-top:1px solid var(--line);padding:12px 0}#marks button{font-size:14px}
 @media(max-width:620px){main{padding:12px}.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}section,article{padding:14px}h1{font-size:21px}}
 @media(prefers-color-scheme:dark){body{color-scheme:dark;background:#0b1720;color:#e5f1f4;--card:#132733;--line:#304953;--dim:#b0c5d0;--accent:#72ded0;--soft:#19423f}}
+#modules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:10px;margin-top:12px}
+#modules>div{border:1px solid var(--line);border-radius:11px;padding:12px}
+.level{font-size:12px;font-weight:650;display:inline-block;padding:3px 8px;border-radius:6px;color:var(--dim);background:var(--soft)}
+.level.available{color:var(--accent)}.level.partial{background:#ffefd2;color:#85480c}.level.unavailable{background:#ffe5df;color:#8f2f25}
+#modules small{margin-top:7px}.audit{border-left:4px solid var(--accent)}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.6</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.7</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
@@ -34,6 +39,9 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <p>Защищённые интервалы хранятся до снятия защиты. Обычная история занимает до 72 часов при наличии места. При достижении лимита старые данные вытесняются.</p>
 </details>
 </section>
+<section><details><summary><strong>Охват диагностики</strong> · <span id="coverage">Ожидание снимка</span></summary>
+<p id="observed"></p><p>«Доступно» означает, что получены данные указанного источника. «Частично» показывает, каких сведений не хватает. Новые устройства появятся после сверки с HA.</p>
+<div id="modules"></div></details></section>
 <section><div class="row"><h2>Период выгрузки</h2><small id="zone"></small></div>
 <select id="period" aria-label="Период"><option value="1">Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
 <div id="custom" class="grid" hidden><label>С<input type="datetime-local" id="start"></label><label>По<input type="datetime-local" id="end"></label></div>
@@ -42,6 +50,9 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <article><span class="tag">На устройство</span><h2>Расширенный ZIP</h2><p>Показания, адреса, настройки и тексты журналов. Подходит для подробного расследования.</p><button id="local" class="primary" disabled>Подготовить ZIP</button></article>
 <article><span class="tag">Приватный GitHub</span><h2>Диагностический пакет</h2><p>Технические имена, показания и связи. Адреса заменены кодами. Без YAML и текстов журналов.</p><strong id="repo"></strong><small id="setup">@SETTINGS@</small><button id="github" disabled>Подготовить для GitHub</button></article>
 </div>
+<article class="audit" style="margin-bottom:14px"><div class="row"><span class="tag">На устройство · ZIP</span><strong>Технический аудит</strong></div>
+<p>Для разбора системы целиком. Включает расширенный архив, карту связей, запуски автоматизаций, ошибки и состояние источников. Перед передачей проверьте содержимое.</p>
+<button id="audit" disabled>Подготовить аудит</button></article>
 <section id="result" aria-live="polite" hidden>
 <h2 id="phase"></h2><small id="details"></small><progress id="progress"></progress>
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
@@ -56,7 +67,7 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <p>Удаление очищает записи и снимки в базе BlackBox и готовый файл выгрузки. Запись продолжится. Данные в Home Assistant, резервных копиях, на GitHub и в скачанных файлах сохранятся. Размер файла базы сразу не уменьшится. Метки должны быть сняты вручную.</p>
 <button id="clear">Очистить локальную историю</button></div></details></section>
 </main>
-<dialog id="privacy"><h2>Конфиденциальные данные</h2><p>ZIP содержит сведения о доме, технические адреса, настройки и журналы. Фильтр может пропустить секреты в свободном тексте. Проверьте содержимое перед передачей другому человеку или сервису ИИ.</p><label><input id="ack" type="checkbox"> Понимаю риск передачи архива</label><div class="row"><button id="back">Отмена</button><button class="primary" id="accept" disabled>Подготовить ZIP</button></div></dialog>
+<dialog id="privacy"><h2 id="privacyTitle">Конфиденциальные данные</h2><p>ZIP содержит сведения о доме, технические адреса, настройки и журналы. Фильтр может пропустить секреты в свободном тексте. Проверьте содержимое перед передачей другому человеку или сервису ИИ.</p><label><input id="ack" type="checkbox"> Понимаю риск передачи архива</label><div class="row"><button id="back">Отмена</button><button class="primary" id="accept" disabled>Подготовить ZIP</button></div></dialog>
 <script>
 const $=id=>document.getElementById(id), txt=(id,t)=>$(id).textContent=t,show=(id,b)=>$(id).hidden=!b;
 const now=()=>Date.now()/1000,fmt=t=>new Date(t*1000).toLocaleString('ru-RU'),range=(a,b)=>fmt(a)+' — '+fmt(b);
@@ -78,7 +89,7 @@ function bounds(){
  txt('bounds',ok?range(a,b)+(a<now()-parseFloat(state.depth)*3600-30?' · начало может быть недоступно':''):'Проверьте даты. Максимум 72 часа, без будущих дат.');
  const busy=pending||state.active||state.ready;
  $('period').disabled=$('start').disabled=$('end').disabled=!!busy;
- $('local').disabled=!online||busy||!ok;$('github').disabled=$('local').disabled||!state.saved;
+ $('local').disabled=!online||busy||!ok;$('audit').disabled=$('local').disabled;$('github').disabled=$('local').disabled||!state.saved;
  $('mark').disabled=pending||!online;
  for(const btn of $('marks').querySelectorAll('button'))btn.disabled=busy;
 }
@@ -91,17 +102,19 @@ async function request(action,data={}){
   await r.json();lastMarks='';
  }catch(e){error(e.message||'Нет ответа. Обновите страницу.')}
  finally{pending=false;await refresh(true)}
- if(['local','github','publish'].includes(action))$('result').scrollIntoView({block:'nearest'});
+ if(['local','audit','github','publish'].includes(action))$('result').scrollIntoView({block:'nearest'});
 }
+let localMode='local';
+$('audit').onclick=()=>prepare('audit');
 function prepare(mode){
  if($(mode).disabled)return;
- if(mode==='local'){$('ack').checked=false;$('accept').disabled=true;$('privacy').showModal()}
+ if(mode==='local'||mode==='audit'){localMode=mode;txt('privacyTitle',mode==='audit'?'Технический аудит · конфиденциально':'Расширенный ZIP · конфиденциально');txt('accept',mode==='audit'?'Подготовить аудит':'Подготовить ZIP');$('ack').checked=false;$('accept').disabled=true;$('privacy').showModal()}
  else request('github',choice());
 }
 $('period').onchange=$('start').oninput=$('end').oninput=bounds;
 $('mark').onclick=()=>request('mark');$('local').onclick=()=>prepare('local');$('github').onclick=()=>prepare('github');
 $('ack').onchange=()=>{$('accept').disabled=!$('ack').checked};$('back').onclick=()=>$('privacy').close();
-$('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request('local',{...choice(),confirm:'local'})}};
+$('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request(localMode,{...choice(),confirm:localMode})}};
 $('cancel').onclick=()=>request('cancel',{ident:state.ident});
 $('retry').onclick=()=>prepare(state.mode);
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(state.link);txt('hint','Ссылка скопирована')}catch{prompt('Скопируйте ссылку',state.link)}};
@@ -125,7 +138,24 @@ function list(rows){
  select.value=old;if(!select.value)select.value='1';
 }
 $('clear').onclick=()=>{const answer=prompt('Вся локальная история BlackBox будет удалена. Введите УДАЛИТЬ для подтверждения.');if(answer==='УДАЛИТЬ')request('clear',{confirm:answer})};
+let moduleSig='';
+function renderModules(h){
+ const rows=h.modules||[],sig=JSON.stringify([h.snapshot,h.online,rows]);
+ if(moduleSig===sig)return;
+ moduleSig=sig;
+ const labels={available:'Доступно',partial:'Частично',unavailable:'Нет данных',absent:'Не обнаружено',unknown:'Неизвестно'};
+ const total=k=>rows.filter(r=>r.level===k).length;
+ txt('coverage',!h.online?'Нет связи с HA':!rows.length?'Ожидание данных':total('available')+' доступно · '+total('partial')+' частично · '+(total('unavailable')+total('unknown'))+' без данных');
+ txt('observed',h.snapshot?'По снимку '+fmt(h.snapshot)+' · не обнаружено '+total('absent'):'После первого снимка здесь появится список источников.');
+ const list=$('modules');list.replaceChildren();
+ for(const r of rows){
+  const block=document.createElement('div'),line=document.createElement('div'),title=document.createElement('b'),badge=document.createElement('span'),note=document.createElement('small');
+  line.className='row';title.textContent=r.title;badge.className='level '+r.level;badge.textContent=labels[r.level]||labels.unknown;note.textContent=r.note;
+  line.append(title,badge);block.append(line,note);list.append(block)
+ }
+}
 function diagnose(h){
+ renderModules(h);
  const alert=[];
  if(!h.online)alert.push('Нет связи с Home Assistant');
  if(h.error)alert.push(h.error);
@@ -162,10 +192,10 @@ async function refresh(force=false){
   show('review',v.ready);show('send',v.ready);txt('destination','Получатель · '+v.repo);
   $('send').onclick=()=>request('publish',{ident:v.ident,repo:v.repo,confirm:v.digest});
   show('cancel',(v.active||v.ready)&&!v.committing);
-  show('download',v.download);if(v.download)$('download').href=v.download;
+  txt('download',v.mode==='audit'?'Скачать аудит · ZIP':'Скачать ZIP');show('download',v.download);if(v.download)$('download').href=v.download;
   show('link',v.link);show('copy',v.link);if(v.link)$('link').href=v.link;
   show('retry',v.ident&&!v.active&&!v.ready&&!v.link&&!v.download);
-  if(!v.link)txt('hint',v.download?'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
+  if(!v.link)txt('hint',v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
   if(v.link&&$('hint').textContent!=='Ссылка скопирована')txt('hint','Пакет опубликован в приватном репозитории.');
  }catch{if(rev===revision){online=false;txt('status','Нет связи с приложением');show('send',false)}}
  bounds()

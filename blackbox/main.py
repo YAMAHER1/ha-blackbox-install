@@ -26,7 +26,7 @@ def save(db,ts,observation):
         if not prev or prev[0]!=compressed:
             db.execute("INSERT INTO versions(observed,source,payload) VALUES(?,?,?)",(times.get(src,ts),src,compressed))
         db.execute("INSERT OR REPLACE INTO capture_times VALUES(?,?)",(src,times.get(src,ts)))
-    return dict(format=4,sources=sorted(snapshots),observed=times,unavailable=missing)
+    return dict(format=4,sources=sorted(snapshots),observed=times,unavailable=missing,modules=json.loads(snapshots.get("coverage",b"[]")))
 
 class Store:
     def __init__(self, path, cap, reserve, auto=False, options=None):

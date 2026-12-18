@@ -221,8 +221,8 @@ def panel(rec,peer="172.30.32.2",options=None):
                 raise web.HTTPNotFound(text="Метка не найдена")
             if cmd=="delete" and ts is not None and form.get("confirm")=="delete":
                 await asyncio.to_thread(delete,ts)
-            elif cmd in ("local","github") and hours in (0,1,12,24,72):
-                if cmd=="local" and form.get("confirm")!="local":
+            elif cmd in ("local","audit","github") and hours in (0,1,12,24,72):
+                if cmd in ("local","audit") and form.get("confirm")!=cmd:
                     raise web.HTTPBadRequest(text="Подтвердите предупреждение о конфиденциальности")
                 if cmd=="github" and (export.busy or not export.saved()):
                     raise web.HTTPConflict(text="GitHub не настроен")
@@ -236,7 +236,7 @@ def panel(rec,peer="172.30.32.2",options=None):
     async def download(req):
         if not job or not job.download or job.ident!=req.match_info["ident"]:
             raise web.HTTPNotFound()
-        return web.FileResponse(job.download,headers={"Content-Disposition":f"attachment; filename=blackbox-{job.ident}.zip"})
+        return web.FileResponse(job.download,headers={"Content-Disposition":f"attachment; filename=blackbox-{job.mode}-{job.ident}.zip"})
     async def status(req):
         s=rec.stats
         age=max(0,time.time()-s["oldest"])/3600 if s.get("oldest") else 0
@@ -248,7 +248,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
             commit=rec.committed,events=rec.saved,error=rec.error,
             snapshot=checkpoint[0] if checkpoint else None,online=rec.online,
-            unlocked=bool(opts.get("settings_unlocked")),github=bool(opts.get("github_enabled")),
+            modules=details.get("modules",[]),unlocked=bool(opts.get("settings_unlocked")),github=bool(opts.get("github_enabled")),
             config=Path("/config/configuration.yaml").is_file() and "yaml" in sources,
             sources=len(sources),states="states" in sources,missing=sorted(missing),
             percent=s.get("percent",0),daily=s.get("daily",0))

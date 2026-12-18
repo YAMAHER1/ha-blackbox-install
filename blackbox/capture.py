@@ -127,6 +127,10 @@ def project(src,rows):
     return scrub(rows)
 
 async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
+    if __package__:
+        from .modules import from_snapshot
+    else:
+        from modules import from_snapshot
     number=99
     while True:
         dirty.clear()
@@ -166,6 +170,11 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
             snapshots["yaml"]=await asyncio.to_thread(lambda:dump(files(root)))
         except Exception as e:
             unavailable["yaml"]=type(e).__name__
+        try:
+            rows=await asyncio.to_thread(from_snapshot,snapshots,unavailable)
+            snapshots["coverage"]=dump(rows)
+        except (ValueError,TypeError,AttributeError,KeyError,RecursionError) as e:
+            unavailable["coverage"]=type(e).__name__
         if rec.online and not rec.stop:
             rec.emit("checkpoint",(snapshots,times,unavailable))
         try:
