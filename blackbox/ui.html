@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HA BlackBox</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f7;color:#152e3b;font:16px/1.45 system-ui,sans-serif;--card:white;--line:#d3dfe4;--dim:#516b79;--accent:#00736c;--soft:#e1f4ef;color-scheme:light}
+main{max-width:900px;margin:auto;padding:20px}header,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:23px;letter-spacing:-.7px}h2{font-size:18px}h3{font-size:16px}p,small,summary{color:var(--dim);font-size:14px}small{display:block}
+header{margin-bottom:18px}section,article{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+#health{background:#102f3d;color:#fff;border:0}#health small{color:#bfd2db}#status{color:#76e3c2}.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}main>section,main>.grid{margin-bottom:14px}
+button,input,select,.btn{font:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:44px;background:var(--card);color:inherit;max-width:100%;min-width:0}
+button,.btn,summary{cursor:pointer}button,.btn{font-size:15px;font-weight:600;text-align:center;text-decoration:none}
+button:disabled{opacity:.55;cursor:default}.primary,.btn{color:white;background:#00736c;border-color:#00736c}button:not(:disabled):hover,.btn:hover{filter:brightness(.92)}
+[hidden]{display:none!important}.tag{background:var(--soft);color:var(--accent);border-radius:7px;padding:4px 9px;font-weight:650;font-size:13px;width:fit-content}
+a{color:var(--accent)}article button{align-self:end}#result{border-left:4px solid var(--accent)}progress{width:100%;accent-color:var(--accent)}
+dialog{background:var(--card);color:inherit;border:1px solid var(--line);border-radius:16px;width:min(460px,94%);padding:20px}dialog::backdrop{background:#071d2cb0}dialog p,dialog label{margin:15px 0;display:block}
+input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;accent-color:var(--accent)}input[type=datetime-local]{display:block;width:100%;margin-top:5px}
+#err{color:#ae4623;background:#fff0dd;padding:12px;border-radius:10px;margin-bottom:12px;position:sticky;top:6px;z-index:2}#marks>.row{border-top:1px solid var(--line);padding:12px 0}#marks button{font-size:14px}
+@media(max-width:620px){main{padding:12px}.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}section,article{padding:14px}h1{font-size:21px}}
+@media(prefers-color-scheme:dark){body{color-scheme:dark;background:#0b1720;color:#e5f1f4;--card:#132733;--line:#304953;--dim:#b0c5d0;--accent:#72ded0;--soft:#19423f}}
+</style>
+<main>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.6</span></header>
+<div id="err" role="alert" hidden></div>
+<section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
+<div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
+<section id="check">
+<div class="row"><h2>Проверка системы</h2><span class="tag" id="verdict">Запускаемся…</span></div>
+<p id="summary">Проверяем подключение к Home Assistant и запись данных.</p>
+<details id="more"><summary>Подробности и первый запуск</summary>
+<p id="access"></p><p id="disk"></p><p id="recent"></p><p id="sources"></p>
+<h3>Как собрать данные</h3>
+<p>Приложение начинает запись после запуска. Для локальной диагностики GitHub не нужен. Когда произойдёт сбой, нажмите «Зафиксировать происшествие». Через 15 минут выберите готовую метку, подготовьте ZIP и скачайте файл.</p>
+<p>Защищённые интервалы хранятся до снятия защиты. Обычная история занимает до 72 часов при наличии места. При достижении лимита старые данные вытесняются.</p>
+</details>
+</section>
+<section><div class="row"><h2>Период выгрузки</h2><small id="zone"></small></div>
+<select id="period" aria-label="Период"><option value="1">Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
+<div id="custom" class="grid" hidden><label>С<input type="datetime-local" id="start"></label><label>По<input type="datetime-local" id="end"></label></div>
+<small id="bounds"></small></section>
+<div class="grid">
+<article><span class="tag">На устройство</span><h2>Расширенный ZIP</h2><p>Показания, адреса, настройки и тексты журналов. Подходит для подробного расследования.</p><button id="local" class="primary" disabled>Подготовить ZIP</button></article>
+<article><span class="tag">Приватный GitHub</span><h2>Диагностический пакет</h2><p>Технические имена, показания и связи. Адреса заменены кодами. Без YAML и текстов журналов.</p><strong id="repo"></strong><small id="setup">@SETTINGS@</small><button id="github" disabled>Подготовить для GitHub</button></article>
+</div>
+<section id="result" aria-live="polite" hidden>
+<h2 id="phase"></h2><small id="details"></small><progress id="progress"></progress>
+<div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
+<div class="row"><button id="send" class="primary" hidden>Подтвердить отправку</button><button id="cancel" hidden>Отменить</button>
+<a class="btn" id="download" download hidden>Скачать ZIP</a><a class="btn" id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть индекс GitHub</a><button id="copy" hidden>Копировать ссылку</button><button id="retry" hidden>Подготовить заново</button></div>
+<small id="hint"></small></section>
+<section><div class="row"><h2>Происшествия</h2><button id="mark">Зафиксировать происшествие</button></div>
+<p>Защищаются 15 минут до нажатия и 15 минут после. Снятие защиты возвращает записи под обычную ротацию.</p><div id="marks"></div></section>
+<section><details><summary>Доступ и локальная история</summary>
+<p>Для изменения привязки и очистки временно включите «Открыть настройки» в конфигурации приложения. Закройте настройки сразу после операции.</p>
+<div id="maintenance" hidden><p><strong>Настройки открыты для пользователей панели.</strong></p><p><a href="./credential">Подключить или отключить GitHub</a></p>
+<p>Удаление очищает записи и снимки в базе BlackBox и готовый файл выгрузки. Запись продолжится. Данные в Home Assistant, резервных копиях, на GitHub и в скачанных файлах сохранятся. Размер файла базы сразу не уменьшится. Метки должны быть сняты вручную.</p>
+<button id="clear">Очистить локальную историю</button></div></details></section>
+</main>
+<dialog id="privacy"><h2>Конфиденциальные данные</h2><p>ZIP содержит сведения о доме, технические адреса, настройки и журналы. Фильтр может пропустить секреты в свободном тексте. Проверьте содержимое перед передачей другому человеку или сервису ИИ.</p><label><input id="ack" type="checkbox"> Понимаю риск передачи архива</label><div class="row"><button id="back">Отмена</button><button class="primary" id="accept" disabled>Подготовить ZIP</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id), txt=(id,t)=>$(id).textContent=t,show=(id,b)=>$(id).hidden=!b;
+const now=()=>Date.now()/1000,fmt=t=>new Date(t*1000).toLocaleString('ru-RU'),range=(a,b)=>fmt(a)+' — '+fmt(b);
+const localtime=t=>new Date((t-new Date(t*1000).getTimezoneOffset()*60)*1000).toISOString().slice(0,16);
+$('start').value=localtime(now()-3600);$('end').value=localtime(now());txt('zone',Intl.DateTimeFormat().resolvedOptions().timeZone);
+let state={},marks=[],pending=false,revision=0,lastMarks='',online=false;
+function error(t){txt('err',t);show('err',!!t)}
+function choice(){
+ const p=$('period').value;
+ if(p.startsWith('m'))return {mark:p.slice(1)};
+ if(p!=='0')return {hours:p};
+ return {hours:0,start:Date.parse($('start').value)/1000,end:Date.parse($('end').value)/1000}
+}
+function bounds(){
+ const c=choice(),m=marks.find(x=>String(x[0])===c.mark);
+ show('custom',c.hours===0);
+ const a=m?m[1]:c.hours===0?c.start:now()-c.hours*3600,b=m?m[2]:c.hours===0?c.end:now();
+ const ok=a>0&&a<b&&b<=now()+1&&b-a<=259200;
+ txt('bounds',ok?range(a,b)+(a<now()-parseFloat(state.depth)*3600-30?' · начало может быть недоступно':''):'Проверьте даты. Максимум 72 часа, без будущих дат.');
+ const busy=pending||state.active||state.ready;
+ $('period').disabled=$('start').disabled=$('end').disabled=!!busy;
+ $('local').disabled=!online||busy||!ok;$('github').disabled=$('local').disabled||!state.saved;
+ $('mark').disabled=pending||!online;
+ for(const btn of $('marks').querySelectorAll('button'))btn.disabled=busy;
+}
+async function request(action,data={}){
+ if(pending)return;
+ pending=true;revision++;error('');bounds();
+ try{
+  const r=await fetch('./action',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({action,token:'@TOKEN@',...data})});
+  if(!r.ok)throw Error((await r.text()).slice(0,160));
+  await r.json();lastMarks='';
+ }catch(e){error(e.message||'Нет ответа. Обновите страницу.')}
+ finally{pending=false;await refresh(true)}
+ if(['local','github','publish'].includes(action))$('result').scrollIntoView({block:'nearest'});
+}
+function prepare(mode){
+ if($(mode).disabled)return;
+ if(mode==='local'){$('ack').checked=false;$('accept').disabled=true;$('privacy').showModal()}
+ else request('github',choice());
+}
+$('period').onchange=$('start').oninput=$('end').oninput=bounds;
+$('mark').onclick=()=>request('mark');$('local').onclick=()=>prepare('local');$('github').onclick=()=>prepare('github');
+$('ack').onchange=()=>{$('accept').disabled=!$('ack').checked};$('back').onclick=()=>$('privacy').close();
+$('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request('local',{...choice(),confirm:'local'})}};
+$('cancel').onclick=()=>request('cancel',{ident:state.ident});
+$('retry').onclick=()=>prepare(state.mode);
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText(state.link);txt('hint','Ссылка скопирована')}catch{prompt('Скопируйте ссылку',state.link)}};
+async function get(path){let r=await fetch('./'+path,{cache:'no-store'});if(!r.ok)throw Error();return r.json()}
+function list(rows){
+ let sig=JSON.stringify(rows)+rows.map(x=>Math.max(0,Math.ceil((x[2]-now())/60))).join(',');
+ if(sig===lastMarks)return;
+ marks=rows;lastMarks=sig;const select=$('period'),old=select.value;
+ while(select.options.length>5)select.remove(5);
+ const root=$('marks');root.replaceChildren();if(!rows.length)txt('marks','Пока нет меток');
+ for(const [ts,a,b] of rows){
+  const row=document.createElement('div'),label=document.createElement('small');row.className='row';row.append(label);
+  label.textContent=range(a,b);
+  if(b>now())label.textContent+=' · осталось '+Math.ceil((b-now())/60)+' мин';
+  else{
+   select.add(new Option('Метка · '+fmt(ts),'m'+ts));
+   let pick=document.createElement('button');pick.textContent='Выбрать';pick.onclick=()=>{select.value='m'+ts;bounds();select.scrollIntoView({block:'center'})};row.append(pick)
+  }
+  let del=document.createElement('button');del.textContent='Снять защиту';del.onclick=()=>{if(confirm('Снять защиту с окна '+range(a,b)+'?'))request('delete',{mark:ts,confirm:'delete'})};row.append(del);root.append(row)
+ }
+ select.value=old;if(!select.value)select.value='1';
+}
+$('clear').onclick=()=>{const answer=prompt('Вся локальная история BlackBox будет удалена. Введите УДАЛИТЬ для подтверждения.');if(answer==='УДАЛИТЬ')request('clear',{confirm:answer})};
+function diagnose(h){
+ const alert=[];
+ if(!h.online)alert.push('Нет связи с Home Assistant');
+ if(h.error)alert.push(h.error);
+ if(!h.available&&h.commit)alert.push('Мало места для выгрузки');
+ if(h.snapshot&&!h.states)alert.push('Нет снимка состояний');
+ if(h.snapshot&&!h.config)alert.push('Проверьте доступ к конфигурации');
+ if(h.snapshot&&now()-h.snapshot>720)alert.push('Снимок устарел');
+ if(h.commit&&now()-h.commit>90)alert.push('Запись задерживается');
+ if(h.unlocked)alert.push('Закройте настройки после работы');
+ const ok=h.commit&&h.snapshot&&h.states;
+ txt('verdict',alert.length?'Проверьте':ok?'Работает':'Первый снимок');
+ txt('summary',alert.length?alert.join(' · '):ok?'События поступают. Локальная выгрузка доступна.':'Ждём первую запись и снимок. Это может занять несколько минут.');
+ txt('access','API Home Assistant — '+(h.online?'подключён':'ожидание')+' · Конфигурация — '+(h.config?'доступна':h.snapshot?'ограничена':'проверяем'));
+ txt('disk',(h.auto?'Автолимит':'Лимит')+' '+h.cap+' МиБ · Резерв '+h.reserve+' МиБ · Использовано '+h.percent+'%');
+ txt('recent','Событий с запуска — '+h.events+' · В очереди — '+h.queue+' · Последняя запись — '+(h.commit?fmt(h.commit):'ожидание'));
+ txt('sources','Источников — '+h.sources+' · Снимок — '+(h.snapshot?fmt(h.snapshot):'ожидание')+(h.missing.length?' · Недоступны отдельные данные — '+h.missing.join(', '):''));
+ show('maintenance',h.unlocked);
+}
+let next=0;
+async function refresh(force=false){
+ if(pending)return;
+ let rev=++revision;
+ try{
+  let v=await get('status'),rows;
+  if(force||Date.now()>next||!lastMarks){rows=await get('marks');next=Date.now()+10000}
+  if(rev!==revision)return;
+  if(rows)list(rows);
+  state=v;online=true;diagnose(v.health);
+  for(let id of ['status','size','depth','free','lost','evicted','phase'])txt(id,v[id]);
+  txt('repo',v.saved?v.repo:'GitHub не подключён');show('setup',!v.saved||!!$('setup').querySelector('a'));
+  show('result',v.ident);show('progress',v.active);
+  if(v.total){$('progress').max=v.total;$('progress').value=v.done}else $('progress').removeAttribute('value');
+  txt('details',[v.interval?range(...v.interval):'',v.bytes?(v.mode==='github'?'Данные и индекс ≈ ':'ZIP ')+(v.bytes/1048576).toFixed(2)+' МиБ':'',v.active&&v.total?v.done+' / '+v.total:''].filter(Boolean).join(' · '));
+  show('review',v.ready);show('send',v.ready);txt('destination','Получатель · '+v.repo);
+  $('send').onclick=()=>request('publish',{ident:v.ident,repo:v.repo,confirm:v.digest});
+  show('cancel',(v.active||v.ready)&&!v.committing);
+  show('download',v.download);if(v.download)$('download').href=v.download;
+  show('link',v.link);show('copy',v.link);if(v.link)$('link').href=v.link;
+  show('retry',v.ident&&!v.active&&!v.ready&&!v.link&&!v.download);
+  if(!v.link)txt('hint',v.download?'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
+  if(v.link&&$('hint').textContent!=='Ссылка скопирована')txt('hint','Пакет опубликован в приватном репозитории.');
+ }catch{if(rev===revision){online=false;txt('status','Нет связи с приложением');show('send',false)}}
+ bounds()
+}
+refresh();setInterval(()=>refresh(),2200)
+</script></html>

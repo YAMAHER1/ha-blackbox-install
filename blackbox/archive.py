@@ -1,0 +1,175 @@
+"""The local ZIP and GitHub tree share one UTF-8 data format."""
+import hashlib
+import json
+import shutil
+import sqlite3
+import time
+import zipfile
+import zlib
+from contextlib import closing
+from datetime import datetime,timezone
+if __package__:
+    from .filtered import Filter,SOURCES
+    from .capture import dump,scrub,text
+else:
+    from filtered import Filter,SOURCES
+    from capture import dump,scrub,text
+
+MIB=1024**2
+def decode(blob):
+    if blob.startswith(b"BB4"):
+        return json.loads(zlib.decompress(blob[3:]))
+    return scrub(json.loads(blob))
+
+def read(store):
+    return sqlite3.connect(store.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=10)
+
+def initial(db,start):
+    prev=db.execute("SELECT observed,payload FROM versions WHERE source='states' AND observed<=? ORDER BY id DESC LIMIT 1",(start,)).fetchone()
+    if not prev:
+        return None,None
+    when,blob=prev
+    states={r["entity_id"]:r for r in decode(blob)}
+    for raw, in db.execute("""SELECT body FROM (
+            SELECT received,seq,body FROM baseline WHERE received>=? AND received<?
+            UNION ALL SELECT received,seq,body FROM events INDEXED BY bytime WHERE received>=? AND received<?
+            AND kind='state_changed') ORDER BY received,seq""",(when,start,when,start)):
+        d=json.loads(raw).get("data",{})
+        uid=d.get("entity_id")
+        if uid:
+            if d.get("new_state") is None:
+                states.pop(uid,None)
+            else:
+                states[uid]=d["new_state"]
+    return when,states
+
+def assemble(path,store,mark,hours,job):
+    public=Filter(store.path.parent) if job.mode=="github" else None
+    end=time.time()
+    with closing(read(store)) as db:
+        db.execute("BEGIN")
+        db.set_progress_handler(lambda:int(job.stop.is_set()),10000)
+        if mark is not None:
+            span=db.execute("SELECT start,finish FROM windows WHERE mark=?",(mark,)).fetchone()
+            if not span or span[1]>end:
+                raise ValueError("Эпизод ещё записывается или удалён")
+            start,end=span
+        elif job.span:
+            start,end=job.span
+            if not (0<start<end<=time.time()+1 and end-start<=72*3600):
+                raise ValueError("Период должен быть в прошлом и не длиннее 72 часов")
+        else:
+            if hours not in (1,12,24,72):
+                raise ValueError("Период недоступен")
+            start=end-hours*3600
+        meta=dict(schema=5,version="0.8.6",profile="github-filtered" if public else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+            generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
+            legacy_events=0,loss=0,first=None,last=None,interruptions=0,
+            limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
+                "Телеметрия без изменения значения видна по last_reported в снимках, если HA её предоставляет.",
+                "Ошибки и traceback доступны только при передаче через HA. События до 0.8.4 могут быть обезличены.",
+                "Выполнение скриптов и автоматизаций видно только в пределах данных шины HA.",
+                "Метрики сервера и версии доступны в пределах существующих сущностей и разрешений."])
+        job.interval=[start,end]
+        meta["excluded"]=["Распознаваемые секреты"]+(["Тексты журналов и уведомлений","YAML","Сетевые адреса заменены кодами","Неизвестные поля и произвольные состояния"] if public else [])
+        if public:meta["limitations"].append("Технические имена сохранены. Содержимое неподдерживаемых событий исключено. Причины ошибок переданы категориями.")
+        job.phase="Чтение SQLite"
+        lo,hi,total=db.execute("SELECT min(seq),max(seq),count(*) FROM events INDEXED BY bytime WHERE received BETWEEN ? AND ?",(start,end)).fetchone()
+        meta.update(upper_seq=hi,evicted=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='evicted'").fetchone()[0])
+        job.total=total
+        job.check()
+        with zipfile.ZipFile(path,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=2,allowZip64=True) as out:
+            buf=bytearray()
+            part={}
+            def flush():
+                if not buf:
+                    return
+                job.check()
+                if shutil.disk_usage(path.parent).free<(store.reserve+64)*MIB:
+                    raise OSError("reserve")
+                name=f"part-{len(meta['parts']):06}.jsonl"
+                out.writestr(name,bytes(buf))
+                meta["parts"].append(dict(part,file=name,bytes=len(buf),sha256=hashlib.sha256(buf).hexdigest()))
+                buf.clear()
+                part.clear()
+            def add(section,t,obj):
+                line=dump(obj)+b"\n"
+                if len(line)>700000:
+                    body=line.decode()
+                    for i in range(0,len(body),110000):
+                        add(section,t,dict(fragment=i//110000,final=i+110000>=len(body),json=body[i:i+110000]))
+                    return
+                if buf and (section!=part["section"] or len(buf)+len(line)>800000):
+                    flush()
+                if not buf:
+                    part.update(section=section,start=t,count=0)
+                part["end"]=t
+                part["count"]+=1
+                buf.extend(line)
+            base=db.execute("SELECT observed,payload FROM anchors WHERE boundary=?",(start,)).fetchone()
+            if base:
+                stamp,states=base[0],decode(base[1])
+            else:
+                stamp,states=initial(db,start)
+            meta["initial_snapshot"]=stamp
+            if states is not None:
+                for uid,row in states.items():
+                    if public:uid,row=public.entity(uid),public.state(row)
+                    add("initial",start,dict(entity_id=uid,state=row))
+            else:
+                meta["limitations"].append("Исходный снимок отсутствует. Первые изменения могут предшествовать первому снимку.")
+            job.phase="Снимки и конфигурация"
+            for t,src,payload in db.execute("""SELECT observed,source,payload FROM versions WHERE observed<=?
+                AND (observed>=? OR id IN (SELECT max(id) FROM versions WHERE observed<? GROUP BY source)) ORDER BY id""",(end,start,start)):
+                job.check()
+                if public and src not in SOURCES:continue
+                obj=decode(payload)
+                if public:
+                    if src=="core":
+                        obj=[{"version":obj.get("version")} ] if isinstance(obj,dict) else []
+                    if not isinstance(obj,list):continue
+                    obj=[public.snapshot(src,r) for r in obj if isinstance(r,dict)]
+                if isinstance(obj,dict):
+                    entries=obj.items()
+                elif isinstance(obj,list):
+                    entries=enumerate(obj)
+                else:
+                    entries=[(None,obj)]
+                add("snapshots",t,dict(source=src,observed=t,baseline=t<=start,type=type(obj).__name__,snapshot=True))
+                for key,val in entries:
+                    add("snapshots",t,dict(source=src,observed=t,key=key,value=val))
+            job.phase="Запись событий"
+            if total:
+                for seq,t,boot,kind,body in db.execute("""SELECT seq,received,boot,kind,body FROM events NOT INDEXED
+                        WHERE seq BETWEEN ? AND ? AND received BETWEEN ? AND ? ORDER BY seq""",(lo,hi,start,end)):
+                    if job.done%256==0:
+                        job.check()
+                    d=json.loads(body)
+                    if kind=="loss":
+                        meta["loss"]+=d.get("count",0)
+                    if kind in ("disconnected","startup","shutdown") or (meta["last"] is not None and not 0<=t-meta["last"]<=65):
+                        meta["interruptions"]+=1
+                    if meta["first"] is None:
+                        meta["first"]=t
+                    meta["last"]=t
+                    if d.get("format")!=4:
+                        d=scrub(d)
+                        if kind in ("state_changed","call_service","automation_triggered","system_log_event","zha_event"):
+                            meta["legacy_events"]+=1
+                    if public:kind,d=public.event(kind,d)
+                    add("events",t,dict(seq=seq,received=t,boot=boot,event=kind,body=d))
+                    job.done+=1
+            flush()
+            if job.done!=total:
+                raise ValueError("Изменился состав записей")
+            meta.update(events=total,complete=True,missing_start=not total or meta["first"]>start+65,
+                        missing_end=not total or meta["last"]<end-65)
+            out.writestr("index.json",dump(meta))
+        db.rollback()
+    job.phase="Проверка частей"
+    with zipfile.ZipFile(path) as z:
+        for p in meta["parts"]:
+            job.check()
+            if hashlib.sha256(z.read(p["file"])).hexdigest()!=p["sha256"]:
+                raise ValueError("Контрольная сумма не совпала")
+    return meta

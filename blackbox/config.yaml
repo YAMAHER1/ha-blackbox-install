@@ -1,0 +1,32 @@
+name: HA BlackBox
+slug: ha_blackbox
+version: "0.8.6"
+description: Регистрация событий и снимков Home Assistant за 72 часа
+arch: [amd64, aarch64]
+startup: application
+boot: auto
+init: false
+homeassistant_api: true
+backup_exclude:
+  - "private/*"
+  - "exports/*"
+map:
+  - type: homeassistant_config
+    read_only: true
+    path: /config
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:timeline-clock-outline
+options:
+  max_mib: 0
+  reserve_mib: 2048
+  disk_guard: true
+  github_enabled: false
+  settings_unlocked: false
+schema:
+  max_mib: int(0,65536)
+  reserve_mib: int(512,32768)
+  disk_guard: bool
+  github_enabled: bool
+  github_repository: "str?"
+  settings_unlocked: bool

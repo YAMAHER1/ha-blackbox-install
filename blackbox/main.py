@@ -1,0 +1,363 @@
+import asyncio
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+from aiohttp import ClientSession, web
+import zlib
+if __package__:
+    from .capture import event,watch,WATCH
+else:
+    from capture import event,watch,WATCH
+MIB=1024**2
+TTL=72*3600
+URL="ws://supervisor/core/websocket"
+TYPES=(None,)
+
+def save(db,ts,observation):
+    snapshots,times,missing=observation
+    for src,payload in snapshots.items():
+        prev=db.execute("SELECT payload FROM versions WHERE source=? ORDER BY id DESC LIMIT 1",(src,)).fetchone()
+        compressed=b"BB4"+zlib.compress(payload,1)
+        if not prev or prev[0]!=compressed:
+            db.execute("INSERT INTO versions(observed,source,payload) VALUES(?,?,?)",(times.get(src,ts),src,compressed))
+        db.execute("INSERT OR REPLACE INTO capture_times VALUES(?,?)",(src,times.get(src,ts)))
+    return dict(format=4,sources=sorted(snapshots),observed=times,unavailable=missing)
+
+class Store:
+    def __init__(self, path, cap, reserve, auto=False, options=None):
+        self.extended=options is not None
+        self.options=options or {}
+        self.before=900
+        self.after=900
+
+        self.started=time.monotonic()
+        self.start_bytes=path.stat().st_size if path.exists() else 0
+        self.last_ms=0
+        self.last_pulse=0
+        self.peak=0
+
+        self.auto_cap=not cap
+        disk=shutil.disk_usage(path.parent)
+        if self.options.get("disk_guard",True):
+            # Preserve the existing reserve on manual installations.
+            floor=2048 if self.auto_cap else 12288
+            reserve=max(reserve,floor,(disk.total*15//100+MIB-1)//MIB)
+        if self.auto_cap:
+            # Leave half of the headroom for HA, exports and WAL.
+            available=(disk.free+self.start_bytes)//MIB-reserve
+            cap=max(128,min(32768,available//2),self.start_bytes//MIB+64)
+        self.path, self.reserve = path, reserve
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA wal_autocheckpoint=256")
+        self.db.execute("PRAGMA journal_size_limit=4194304")
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          received REAL, boot TEXT, kind TEXT, body TEXT);
+        CREATE INDEX IF NOT EXISTS bytime ON events(received);
+        CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY AUTOINCREMENT,observed REAL,source TEXT,payload BLOB);
+        CREATE INDEX IF NOT EXISTS bysource ON versions(source,id);
+        CREATE TABLE IF NOT EXISTS meta(key BLOB);
+        CREATE TABLE IF NOT EXISTS incidents(mark REAL PRIMARY KEY, expires REAL);
+        CREATE TABLE IF NOT EXISTS automatic(mark REAL PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS windows(mark REAL PRIMARY KEY,start REAL,finish REAL);
+        INSERT OR IGNORE INTO windows SELECT mark,mark-1800,mark+900 FROM incidents;
+        CREATE TABLE IF NOT EXISTS counters(name TEXT PRIMARY KEY,n INTEGER);
+        CREATE TABLE IF NOT EXISTS anchors(boundary REAL PRIMARY KEY,observed REAL,payload BLOB);
+        CREATE TABLE IF NOT EXISTS capture_times(source TEXT PRIMARY KEY, observed REAL);
+        CREATE TABLE IF NOT EXISTS baseline(uid TEXT PRIMARY KEY,seq INTEGER,received REAL,body TEXT);
+
+        """)
+        with self.db:
+            self.db.execute("DELETE FROM incidents WHERE expires<=?",(time.time(),))
+            self.db.execute("DELETE FROM windows WHERE mark NOT IN (SELECT mark FROM incidents)")
+            self.db.execute("UPDATE incidents SET expires=253402300799 WHERE expires<253402300799")
+        if not self.db.execute("SELECT 1 FROM meta").fetchone():
+            self.db.execute("INSERT INTO meta VALUES(?)",(secrets.token_bytes(32),))
+            self.db.commit()
+        self.key = self.db.execute("SELECT key FROM meta").fetchone()[0]
+        self.boot = secrets.token_hex(8)
+        self.last = self.db.execute("SELECT received FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        self.last = self.last[0] if self.last else None
+        self.cap = max(cap,128)*MIB
+        page = self.db.execute("PRAGMA page_size").fetchone()[0]
+        self.db.execute(f"PRAGMA max_page_count={(self.cap-16*MIB)//page}")
+        self.next_clean = 0
+        self.page = page
+        self.evicted = 0
+
+    def write(self, batch, now):
+        tick=time.monotonic()
+        disk=shutil.disk_usage(self.path.parent)
+        free=disk.free
+        if self.extended and self.options.get("disk_guard",True):
+            self.reserve=max(self.reserve,2048 if self.auto_cap else 12288,(disk.total*15//100+MIB-1)//MIB)
+        wal=self.path.with_name(self.path.name+"-wal")
+        walbytes=wal.stat().st_size if wal.exists() else 0
+        if free < self.reserve*MIB:
+            raise OSError("reserve")
+        db = self.db
+        protected = """NOT EXISTS (SELECT 1 FROM windows
+            WHERE events.received BETWEEN start AND finish)"""
+        with db:
+            for i,(ts,kind,data) in enumerate(batch):
+                if kind=="manual_mark" and "id" in data:
+                    if __package__:
+                        from .archive import initial
+                    else:
+                        from archive import initial
+                    stamp,states=initial(db,ts-900)
+                    if states is not None:
+                        db.execute("INSERT OR REPLACE INTO anchors VALUES(?,?,?)",(ts-900,stamp,b"BB4"+zlib.compress(json.dumps(states,ensure_ascii=False).encode(),1)))
+                    db.execute("INSERT INTO incidents VALUES(?,?)",(ts,253402300799))
+                    db.execute("INSERT INTO windows VALUES(?,?,?)",(ts,ts-900,ts+900))
+                elif kind=="checkpoint" and isinstance(data,tuple):
+                    batch[i]=(ts,kind,save(db,ts,data))
+            removed=0
+            if now>=self.next_clean:
+                db.execute("DELETE FROM anchors WHERE boundary NOT IN (SELECT start FROM windows)")
+                db.execute("CREATE TEMP TABLE IF NOT EXISTS expired(seq INTEGER PRIMARY KEY)")
+                db.execute("DELETE FROM expired")
+                db.execute(f"""INSERT INTO expired SELECT seq FROM events
+                  WHERE received<? AND {protected} ORDER BY received LIMIT 10000""",(now-TTL,))
+                db.execute("""INSERT INTO baseline SELECT json_extract(body,'$.data.entity_id'),seq,received,body
+                        FROM events WHERE seq IN (SELECT seq FROM expired) AND kind='state_changed'
+                        AND json_extract(body,'$.data.entity_id') IS NOT NULL ORDER BY seq
+                        ON CONFLICT(uid) DO UPDATE SET seq=excluded.seq,received=excluded.received,body=excluded.body
+                        WHERE excluded.seq>baseline.seq""")
+                n=db.execute("DELETE FROM events WHERE seq IN (SELECT seq FROM expired)").rowcount
+                db.execute("""DELETE FROM versions WHERE observed<? AND id NOT IN
+                    (SELECT max(id) FROM versions WHERE observed<? GROUP BY source)
+                    AND id NOT IN (SELECT max(v.id) FROM versions v JOIN windows w ON v.observed<=w.start GROUP BY v.source,w.mark)
+                    AND NOT EXISTS (SELECT 1 FROM windows w WHERE observed BETWEEN w.start AND w.finish)""",(now-TTL,now-TTL))
+                self.next_clean=now+(1 if n==10000 else 30)
+            if batch and self.path.stat().st_size>=self.cap-24*MIB:
+                used=(db.execute("PRAGMA page_count").fetchone()[0]-db.execute("PRAGMA freelist_count").fetchone()[0])*self.page
+                if used>=self.cap-24*MIB:
+                    removed=db.execute(f"""DELETE FROM events WHERE seq IN (SELECT seq FROM events
+                        WHERE {protected} ORDER BY seq LIMIT 2000)""").rowcount
+                    if not removed:
+                        raise OSError("protected quota")
+                    db.execute("INSERT INTO counters VALUES('evicted',?) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",(removed,))
+            for _,kind,data in batch:
+                if kind=="loss":
+                    db.execute("INSERT INTO counters VALUES('lost',?) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",(data["count"],))
+            db.executemany("INSERT INTO events(received,boot,kind,body) VALUES(?,?,?,?)",
+                           [(ts,self.boot,k,json.dumps(b,separators=(',',':'))) for ts,k,b in batch])
+        self.evicted += removed
+        self.last_ms=round((time.monotonic()-tick)*1000,2)
+        size=self.path.stat().st_size
+        used=size+walbytes+self.path.with_name(self.path.name+"-shm").stat().st_size
+        elapsed=time.monotonic()-self.started
+        growth=max(0,size-self.start_bytes)/MIB*86400/elapsed if elapsed>=300 else 0
+        pct=round(100*used/self.cap,1)
+        return dict(mib=round(used/MIB,2), free=free//MIB, wal=round(walbytes/MIB,2),
+                    percent=pct,warning=max((v for v in (70,85,95) if pct>=v),default=0),
+                    daily=round(growth,1),hours_left=round(max(0,self.cap-used)/MIB*24/growth,1) if growth else None,
+                    write_ms=self.last_ms,evicted=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='evicted'").fetchone()[0],
+                    lost=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='lost'").fetchone()[0],
+                    oldest=db.execute("SELECT min(received) FROM events WHERE received>=?",(now-TTL,)).fetchone()[0])
+
+
+class Recorder:
+    def __init__(self, store):
+        self.store = store
+        self.q = asyncio.Queue(5000)
+        self.saved = self.lost = self.reported = self.invalid = 0
+        self.online = self.failed = self.stop = False
+        self.stats = {}
+
+        self.next_pulse = 0
+        self.pending = {}
+        self.checkpoint=None
+        self.committed=0
+        self.committed_at=0
+        self.error=""
+        self.peak=0
+        self.last_metrics=0
+        self.emit("startup",dict(previous_commit=store.last))
+    def emit(self,kind,body):
+        try:
+            self.q.put_nowait((time.time(),kind,body))
+            self.peak=max(self.peak,self.q.qsize())
+            return True
+        except asyncio.QueueFull:
+            self.lost+=1
+            return False
+
+    async def flush(self):
+        # Wait until every item already queued at this instant has committed.
+        target=self.saved+self.q.qsize()+getattr(self,"inflight",0)
+        if self.failed:
+            return False
+        for _ in range(120):
+            if self.failed or self.stop:return False
+            if self.saved>=target:return True
+            await asyncio.sleep(.1)
+        return False
+
+    async def writer(self):
+        while True:
+            if not self.stop and self.q.qsize()<500:
+                await asyncio.sleep(1)
+            batch = [self.q.get_nowait() for _ in range(min(500,self.q.qsize()))]
+            lost = self.lost
+            size = len(batch)
+            self.inflight=size
+            if not self.stop and time.monotonic() >= self.next_pulse:
+                batch.append((time.time(),"heartbeat",dict(online=self.online)))
+                self.next_pulse = time.monotonic()+30
+            if self.store.extended and time.monotonic()>=self.last_metrics:
+                metrics=dict(queue=self.q.qsize(),peak=self.peak,write_ms=self.store.last_ms,cpu_s=time.process_time(),
+                    mib=self.stats.get("mib",0),free_mib=self.stats.get("free",0),wal_mib=self.stats.get("wal",0))
+                try:
+                    import resource
+                    metrics["load_1m"],metrics["load_5m"],_=os.getloadavg()
+                    metrics["rss_mib"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024
+                except (ImportError,OSError,AttributeError):
+                    pass
+                batch.append((time.time(),"diagnostics",dict(source="recorder",metrics=metrics)))
+                self.last_metrics=time.monotonic()+60
+                self.peak=0
+            if lost > self.reported:
+                batch.append((time.time(),"loss",dict(count=lost-self.reported)))
+            try:
+                self.stats = await asyncio.to_thread(self.store.write,batch,time.time())
+                self.saved += size
+                self.inflight=0
+                self.committed_at=time.time()
+                self.error=""
+                if batch:self.committed=batch[-1][0]
+                self.reported = lost
+                self.failed = False
+            except (OSError, sqlite3.Error,ValueError,TypeError) as err:
+                self.inflight=0
+                self.error={"reserve":"Недостаточно свободного места для резерва","protected quota":"Метки заняли лимит базы"}.get(str(err),"Ошибка записи базы")
+                self.failed = True
+                self.lost += size
+                if not self.stop:
+                    await asyncio.sleep(4)
+            for stamp,kind,body in batch:
+                if kind=="checkpoint" and not self.failed:
+                    self.checkpoint=(stamp,body)
+                if kind=="manual_mark" and "id" in body:
+                    future = self.pending.pop(body["id"],None)
+                    if future and not future.done():
+                        future.set_result(not self.failed)
+            if self.stop and self.q.empty():
+                return
+
+    async def connection(self, session, token, url):
+        async with session.ws_connect(url,heartbeat=25,max_msg_size=64*MIB) as ws:
+            async def receive():
+                return await asyncio.wait_for(ws.receive_json(),30)
+            if (await receive())["type"]!="auth_required":
+                raise ValueError()
+            await ws.send_json(dict(type="auth",access_token=token))
+            if (await receive())["type"]!="auth_ok":
+                raise ValueError()
+            pending = set(range(1,len(TYPES)+1))
+            devices={}
+            for i,k in enumerate(TYPES,1):
+                await ws.send_json(dict(id=i,type="subscribe_events"))
+            deadline=time.monotonic()+30
+            replies={}
+            dirty=asyncio.Event()
+            worker=None
+            try:
+                while True:
+                    if pending and time.monotonic()>deadline:
+                        raise TimeoutError()
+                    msg=await receive() if pending else await ws.receive_json()
+                    if msg["type"]=="result" and msg["id"] in pending:
+                        if not msg["success"] and TYPES[msg["id"]-1] not in WATCH:
+                            raise ValueError()
+                        if not msg["success"]:
+                            self.emit("loss",dict(count=1))
+                        pending.remove(msg["id"])
+                        if not pending:
+                            self.online=True
+                            self.emit("connected",{})
+                            worker=asyncio.create_task(watch(self,ws,replies,dirty,devices))
+                            def finished(task):
+                                if not task.cancelled() and task.exception() is not None:
+                                    asyncio.create_task(ws.close())
+                            worker.add_done_callback(finished)
+                    elif msg["type"]=="result" and msg.get("id") in replies:
+                        future=replies[msg["id"]]
+                        if not future.done():
+                            future.set_result(msg.get("result") if msg.get("success") else None)
+                    elif msg["type"]=="event":
+                        try:
+                            kind,body=event(msg["event"])
+                            data=msg["event"].get("data") or {}
+                            if kind in WATCH or (kind=="call_service" and data.get("service")=="reload"):
+                                dirty.set()
+                            if kind=="entity_registry_updated":
+                                old=data.get("old_entity_id")
+                                obj=data.get("entity_id")
+                                if old in devices and isinstance(obj,str):
+                                    devices[obj]=devices.pop(old)
+                                if data.get("action")=="remove":
+                                    devices.pop(obj,None)
+                            if kind=="state_changed":
+                                obj=data.get("entity_id")
+                                if isinstance(obj,str) and obj in devices:
+                                    body["device"]=devices[obj]
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics"}:
+                                kind="ha:"+kind
+                            self.emit(kind,body)
+                        except (KeyError,AttributeError,TypeError,ValueError,RecursionError):
+                            self.invalid+=1
+                            self.lost+=1
+            finally:
+                if worker:
+                    worker.cancel()
+                    await asyncio.gather(worker,return_exceptions=True)
+
+    async def monitor(self, token, url=URL):
+        delay = 1
+        async with ClientSession() as session:
+            while True:
+                try:
+                    await self.connection(session,token,url)
+                except Exception as exc:
+                    if self.online:
+                        self.emit("disconnected",dict(reason=type(exc).__name__))
+                        delay = 1
+                    self.online = False
+                    await asyncio.sleep(delay)
+                    delay = min(delay*2,60)
+
+
+async def build():
+    opts = json.loads(Path("/data/options.json").read_text())
+    store = Store(Path("/data/events.db"),opts["max_mib"],opts["reserve_mib"],opts.get("auto_unavailable",False),opts)
+    rec = Recorder(store)
+    if __package__:
+        from .panel import panel
+    else:
+        from panel import panel
+    app = panel(rec,options=opts)
+    async def tasks(app):
+        token = os.environ["SUPERVISOR_TOKEN"]
+        writer = asyncio.create_task(rec.writer())
+        monitor = asyncio.create_task(rec.monitor(token))
+        yield
+        monitor.cancel()
+        await asyncio.gather(monitor,return_exceptions=True)
+        rec.emit("shutdown",{})
+        rec.stop = True
+        await writer
+        store.db.close()
+    app.cleanup_ctx.append(tasks)
+    return app
+
+
+if __name__=="__main__":
+    web.run_app(build(),host="0.0.0.0",port=8099,access_log=None)
