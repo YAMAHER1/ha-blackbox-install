@@ -19,8 +19,12 @@ else:
 class Cancelled(Exception):
     pass
 
+class RecordingFirst(Exception):
+    pass
+
+
 class Job:
-    def __init__(self,mode,span,repo):
+    def __init__(self,mode,span,repo,rec=None):
         self.mode,self.span,self.repo=mode,span,repo
         self.interval=span
         self.package=self.digest=None
@@ -36,9 +40,67 @@ class Job:
         self.files=[]
         self.limit=0
         self.ident=secrets.token_hex(12)
+        self.rec=rec
+        self.started=time.monotonic()
+        self.finished=self.expires=None
+        self.completed=0
+        self.quality=""
+        self.pressure=""
+        self.next_io=0
+        self.failure=None
+        self.high=0
+        self.loop_thread=threading.get_ident()
+
+    def percent(self):
+        if not self.active:
+            return 100 if self.download or self.ready or self.link else self.high
+        if self.total:
+            self.high=max(self.high,min(99,int(99*self.done/self.total)))
+        return self.high
+
+    def interrupt(self):
+        if self.stop.is_set():return 1
+        if self.rec and time.monotonic()>=self.next_io:
+            try:self.check()
+            except RecordingFirst as exc:
+                self.failure=str(exc)
+                return 1
+            except Cancelled:return 1
+        return 0
+
     def check(self):
-        if self.stop.is_set():
-            raise Cancelled()
+        if self.stop.is_set():raise Cancelled()
+        if not self.rec or threading.get_ident()==self.loop_thread:return
+        rec=self.rec
+        since=time.monotonic()
+        while True:
+            if self.stop.is_set():raise Cancelled()
+            now=time.monotonic()
+            if now>=self.next_io:
+                self.next_io=now+0.5
+                wal=rec.store.path.with_name(rec.store.path.name+"-wal")
+                try:
+                    wal_size=wal.stat().st_size
+                except FileNotFoundError:
+                    wal_size=0
+                free=shutil.disk_usage(wal.parent).free
+                if free<(rec.store.reserve+64)*1048576:
+                    raise RecordingFirst("Выгрузка остановлена для сохранения резерва диска")
+                if wal_size>=min(256*1048576,rec.store.cap//4):
+                    raise RecordingFirst("Выгрузка остановлена из-за роста WAL. Выберите меньший период")
+            ratio=rec.q.qsize()/rec.q.maxsize
+            if rec.failed or rec.stop or ratio>=0.8 or now-since>=20:
+                raise RecordingFirst("Выгрузка остановлена для защиты записи. Повторите позже")
+            if ratio>=0.6:
+                self.pressure="Пауза · приоритет записи"
+                self.stop.wait(0.25)
+                continue
+            # A single slow commit should not suspend an otherwise healthy writer.
+            delay=0.08 if ratio>=0.3 else 0.02 if ratio>=0.1 else 0
+            if ratio>=0.01 and rec.store.last_ms>500:delay=max(delay,0.04)
+            self.pressure="Сборка замедлена · приоритет записи" if delay else ""
+            if delay and self.stop.wait(delay):raise Cancelled()
+            return
 
 def panel(rec,peer="172.30.32.2",options=None):
     store=rec.store
@@ -51,14 +113,48 @@ def panel(rec,peer="172.30.32.2",options=None):
         raise ValueError()
     job=task=None
     export.locked=lambda:bool(job and (job.active or job.ready))
+    retry=set()
+    def remove_file(file):
+        try:
+            file.unlink(missing_ok=True)
+            retry.discard(file)
+        except OSError:
+            retry.add(file)
+
     def discard(j):
         if j:
             for file in folder.glob("bb4-"+j.ident+"*"):
-                if file.is_file():file.unlink(missing_ok=True)
+                if file.is_file():remove_file(file)
+    def release(j,reason):
+        discard(j)
+        j.package=j.download=j.expires=None
+        j.ready=False
+        j.files=[]
+        j.completed=j.bytes=0
+        j.quality=""
+        j.phase=reason
+
+    def expire():
+        if job and not job.active and job.expires and time.time()>=job.expires:
+            release(job,"Срок хранения истёк · выгрузка удалена")
+
+    async def janitor(app):
+        async def watch():
+            while True:
+                await asyncio.sleep(30)
+                async with lock:
+                    for file in list(retry):remove_file(file)
+                    try:expire()
+                    except OSError:pass  # Retry if a download still has a file open.
+        timer=asyncio.create_task(watch())
+        yield
+        timer.cancel()
+        await asyncio.gather(timer,return_exceptions=True)
+
     def clean():
         for f in folder.glob("bb4-*"):
             if not f.is_file() or f.suffix not in (".zip",".json",".md"):continue
-            f.unlink(missing_ok=True)
+            remove_file(f)
         for f in folder.iterdir():
             if f.is_dir() and len(f.name)==24 and all(c in "0123456789abcdef" for c in f.name) and not f.is_symlink() and (f/"index.json").exists() and time.time()-f.stat().st_mtime>86400:
                 shutil.rmtree(f)
@@ -98,15 +194,23 @@ def panel(rec,peer="172.30.32.2",options=None):
             if mark is None and not j.span:
                 end=time.time()
                 j.span=[end-hours*3600,end]
-            synced=await rec.flush()
+            synced=await rec.flush(j.stop)
             j.check()
+            if not synced:
+                raise RecordingFirst("Очередь записи не успела освободиться. Повторите выгрузку позже")
             meta=await asyncio.to_thread(assemble,path,store,mark,hours,j)
             if not meta["events"]:raise ValueError("Период не содержит записей")
             if not j.files:j.bytes=path.stat().st_size
             j.check()
             detail=f" · {meta['events']} записей"
-            if not synced or meta["missing_start"] or meta["missing_end"] or meta["loss"] or meta["interruptions"]:
-                detail+=" · есть пропуски или неполное покрытие"
+            issues=[]
+            if meta["missing_start"] or meta["missing_end"]:issues.append("неполные границы")
+            if meta["loss"]:issues.append("потеряно при записи "+str(meta["loss"]))
+            if meta["interruptions"]:issues.append("разрывы или перезапуски "+str(meta["interruptions"]))
+            if meta.get("missing_context") or meta.get("initial_snapshot",1) is None:issues.append("нет начального снимка")
+            if meta.get("legacy_events"):issues.append("есть старые записи")
+            j.quality="limited" if issues else "full"
+            if issues:detail+=" · "+", ".join(issues)
             if mode=="github":
                 with zipfile.ZipFile(path) as z:
                     manifest=z.read("index.json")
@@ -127,18 +231,26 @@ def panel(rec,peer="172.30.32.2",options=None):
         except (ClientError,TimeoutError):
             j.phase="Нет ответа GitHub. Проверьте сеть и наличие записи в репозитории."
         except sqlite3.Error:
-            j.phase="Отменено" if j.stop.is_set() else "Ошибка чтения SQLite"
+            j.phase="Отменено" if j.stop.is_set() else j.failure or "Ошибка чтения SQLite"
+        except RecordingFirst as exc:
+            j.phase=str(exc)
         except OSError:
             j.phase="Недостаточно места или ошибка записи файла"
         except ValueError as exc:
-            j.phase=str(exc) if str(exc).startswith(("Эпизод","Контрольная","Изменился","Период")) else "Ошибка формата данных"
+            j.phase=str(exc) if str(exc).startswith(("Эпизод","Контрольная","Изменился","Период","Лимит ZIP")) else "Ошибка формата данных"
         except Exception as exc:
             j.phase="Ошибка формирования · "+type(exc).__name__
         finally:
             j.active=False
-            if not j.download and not j.ready:
-                discard(j)
+            j.finished=time.monotonic()
+            if j.download or j.ready:
+                j.expires=time.time()+86400
+                if j.download and not j.files:j.completed=1
+            else:
+                j.quality="" if j.phase=="Отменено" else "error"
+                j.completed=j.bytes=0
                 j.files=[]
+                discard(j)
 
     async def publish(j):
         try:
@@ -153,7 +265,9 @@ def panel(rec,peer="172.30.32.2",options=None):
             j.phase="Публикация не подтверждена. Проверьте репозиторий перед повтором."
         finally:
             j.active=False
-            j.package.unlink(missing_ok=True)
+            j.finished=time.monotonic()
+            if not j.link:j.quality="" if j.phase=="Отменено" else "error"
+            discard(j)
             j.package=None
     lock=asyncio.Lock()
     async def action(req):
@@ -163,6 +277,12 @@ def panel(rec,peer="172.30.32.2",options=None):
         nonlocal task,job
         form=await req.post()
         cmd=form.get("action")
+        expire()
+        if cmd=="discard":
+            if not job or job.active or not job.download or form.get("ident")!=job.ident:
+                raise web.HTTPConflict(text="Выгрузка уже удалена или изменилась")
+            release(job,"Выгрузка удалена")
+            return web.json_response({"ok":True})
         if cmd=="clear":
             if not opts.get("settings_unlocked") or form.get("confirm")!="УДАЛИТЬ" or export.locked() or rec.pending:
                 raise web.HTTPForbidden(text="Проверьте подтверждение и завершите выгрузку")
@@ -205,14 +325,14 @@ def panel(rec,peer="172.30.32.2",options=None):
                 if job.active or not job.ready or job.mode!="github" or form.get("confirm")!=job.digest or form.get("repo")!=job.repo:
                     raise web.HTTPConflict(text="Проверьте состав и подтвердите отправку заново")
                 job.approved=job.active=True
+                job.expires=job.finished=None
+                job.started=time.monotonic()
+                job.done=job.total=job.high=0
                 job.ready=False
                 job.phase="Проверка репозитория"
                 task=asyncio.create_task(publish(job))
             elif job.ready:
-                job.ready=False
-                job.package.unlink(missing_ok=True)
-                job.package=None
-                job.phase="Отменено"
+                release(job,"Отменено")
             elif job.active and not job.committing:
                 job.stop.set()
             else:raise web.HTTPConflict(text="Отмена уже недоступна")
@@ -237,7 +357,7 @@ def panel(rec,peer="172.30.32.2",options=None):
                 if cmd=="github" and (export.busy or not export.saved()):
                     raise web.HTTPConflict(text="GitHub не настроен")
                 if job and job.download:discard(job)
-                job=Job(cmd,span,export.repo)
+                job=Job(cmd,span,export.repo,rec)
                 job.limit=limit
                 task=asyncio.create_task(generate(job,cmd,ts,hours))
             else:raise web.HTTPBadRequest(text="Проверьте параметры")
@@ -245,6 +365,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             return web.json_response({"ok":True})
         raise web.HTTPSeeOther(location="./")
     async def download(req):
+        expire()
         if not job or not job.download or job.ident!=req.match_info["ident"]:
             raise web.HTTPNotFound()
         name=req.match_info.get("name")
@@ -253,6 +374,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             return web.FileResponse(folder/name,headers={"Content-Disposition":f"attachment; filename={name}"})
         return web.FileResponse(job.download,headers={"Content-Disposition":f"attachment; filename=blackbox-{job.mode}-{job.ident}.zip"})
     async def status(req):
+        expire()
         s=rec.stats
         age=max(0,time.time()-s["oldest"])/3600 if s.get("oldest") else 0
         checkpoint=rec.checkpoint
@@ -270,11 +392,18 @@ def panel(rec,peer="172.30.32.2",options=None):
         return web.json_response(dict(health=health,status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
             depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=s.get("lost",0)+max(0,rec.lost-rec.reported),evicted=s.get("evicted",0),
-            phase=job.phase if job else "Нет активной выгрузки",active=bool(job and job.active),
+            cleanup_pending=bool(retry),
+            phase=("Отмена выполняется…" if job.active and job.stop.is_set() else
+                   job.pressure if job.active and job.pressure else job.phase) if job else "Нет активной выгрузки",
+            percent=job.percent() if job else 0,completed=job.completed if job else 0,
+            elapsed=int((job.finished or time.monotonic())-job.started) if job else 0,
+            remaining=max(0,int(job.expires-time.time())) if job and job.expires else None,
+            quality=job.quality if job else "",cancelling=bool(job and job.active and job.stop.is_set()),
+            active=bool(job and job.active),
             mode=job.mode if job else "",interval=job.interval if job else None,
             ready=bool(job and job.ready),ident=job.ident if job else "",
             digest=job.digest if job and job.ready else "",repo=export.repo,saved=bool(export.saved()),
-            bytes=job.bytes if job else 0,
+            bytes=(job.bytes+(getattr(job,"writing",0) if job.active and not job.approved else 0)) if job else 0,
             done=job.done if job else 0,total=job.total if job else 0,committing=bool(job and job.committing),
             files=job.files if job and job.download else [],
             download="./download/"+job.ident if job and job.download else "",link=job.link if job else ""))
@@ -291,6 +420,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             job.stop.set()
             await asyncio.gather(task,return_exceptions=True)
         clean()
+    app.cleanup_ctx.append(janitor)
     app.on_cleanup.append(shutdown)
     app.router.add_get("/",index)
     app.router.add_get("/status",status)

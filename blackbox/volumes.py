@@ -2,6 +2,7 @@
 import hashlib
 import json
 import math
+import zipfile
 from datetime import datetime, timezone
 
 
@@ -21,6 +22,7 @@ def sha(path, job):
 class Progress:
     def __init__(self, parent, number, offset):
         self.parent, self.mode, self.check = parent, parent.mode, parent.check
+        self.stop = parent.stop
         self.number, self.offset = number, offset
         self.done = 0
 
@@ -31,7 +33,7 @@ class Progress:
     @done.setter
     def done(self, value):
         self.count = value
-        self.parent.done = self.offset + value
+        self.parent.done = max(self.parent.done, self.offset + value)
 
     @property
     def phase(self):
@@ -39,8 +41,60 @@ class Progress:
 
     @phase.setter
     def phase(self, value):
-        label = "Проверка размера" if self.number == 0 else f"ZIP {self.number}"
-        self.parent.phase = f'{label} · {value}'
+        self.parent.phase = f'ZIP {self.number} · {value}'
+
+
+def plan(db, start, end, limit, job):
+    """Sample short runs across the same read snapshot. Always verify closed ZIPs."""
+    import zlib
+    job.phase = 'Оценка размера по выборке'
+    if job.total < 20000:
+        return [(start, end)]
+    n = min(144, max(1, math.ceil((end-start)/1800)))
+    weight = []
+    for pos in range(n):
+        job.check()
+        a = start + (end-start)*pos/n
+        b = math.nextafter(start + (end-start)*(pos+1)/n, -math.inf) if pos+1<n else end
+        count = db.execute('SELECT count(*) FROM events INDEXED BY bytime WHERE received BETWEEN ? AND ?', (a,b)).fetchone()[0]
+        if not count:
+            continue
+        rows = db.execute("""SELECT seq,received,boot,kind,body FROM events INDEXED BY bytime
+            WHERE received BETWEEN ? AND ? ORDER BY received LIMIT 256""", (a,b))
+        buf=bytearray()
+        for seq,t,boot,kind,body in rows:
+            buf.extend(f'{seq},{t},{boot},{kind},{body}\n'.encode())
+        weight.append((a, count*len(zlib.compress(buf,2))/min(count,256)))
+    # Reserve room for snapshots and audit. Cuts are by time, never inside a record.
+    if sum(w for _,w in weight)<limit*0.93:
+        return [(start,end)]
+    cuts=[start]
+    used=0
+    for a,w in weight:
+        if used and used+w>limit*0.82:
+            cuts.append(a)
+            used=0
+        used+=w
+    return [(cuts[i],math.nextafter(cuts[i+1],-math.inf) if i+1<len(cuts) else end)
+            for i in reversed(range(len(cuts)))]
+
+
+def too_large(path,meta,limit):
+    with zipfile.ZipFile(path) as archive:
+        events=sum(archive.getinfo(x["file"]).compress_size for x in meta["parts"] if x["section"]=="events")
+    size=path.stat().st_size
+    if size-events>limit or not meta['events']:
+        reason="Обязательный контекст и индекс"
+        amount=size-events
+    elif meta['events']==1:
+        reason=f"Событие seq {meta['lower_seq']}" + (" с контекстом" if events<=limit else "")
+        amount=size if events<=limit else events
+    else:
+        reason="События с одной отметкой времени и контекст"
+        amount=size
+    needed=next((v for v in (25,50,100,200) if v*1_000_000>=size),None)
+    hint=f"Выберите {needed} МБ или больше." if needed else "Выберите один ZIP без ограничения."
+    raise ValueError(f"Лимит ZIP {limit//1_000_000} МБ. {reason} — {amount/1e6:.2f} МБ. {hint}")
 
 
 def split(path, store, job, db, start, end, mark, write):
@@ -52,24 +106,27 @@ def split(path, store, job, db, start, end, mark, write):
     parts = []
     offset = 0
     prefix = 'bb4-' + job.ident
-    pending = [(start, end)]
+    pending = plan(db,start,end,limit,job)
+    summary = dict(loss=0,interruptions=0,legacy_events=0,missing_start=False,missing_end=False,missing_context=False)
+    previous=None
     while pending:
         job.check()
         a, b = pending.pop()
         num = len(parts) + 1
         volume = dict(set_id=job.ident, number=num, requested_start=start, requested_end=end,
                       limit_bytes=limit, last=b == end)
-        root = a==start and b==end
-        progress = Progress(job, 0 if root else num, offset)
+        progress = Progress(job, num, offset)
         meta = write(path, store, progress, db, a, b, mark, volume)
-        if root:
-            summary = {k:meta[k] for k in ("loss","interruptions","missing_start","missing_end","legacy_events")}
         size = path.stat().st_size
         if size > limit:
+            if len(parts)+len(pending)>4096:
+                raise ValueError('Лимит ZIP требует слишком много частей. Увеличьте размер или сократите период.')
+            if math.nextafter(a,math.inf)>=b or (meta["first"]==meta["last"] and not db.execute(
+                    "SELECT 1 FROM versions WHERE observed>? AND observed<=? LIMIT 1",(a,b)).fetchone()):
+                too_large(path,meta,limit)
             path.unlink()
-            if b-a < 0.00001 or len(parts)+len(pending)>4096:
-                raise ValueError('Период или контекст слишком велик. Увеличьте лимит ZIP.')
             count = min(128, max(2, math.ceil(size/(limit*0.94))))
+            count = min(count,max(2,int((b-a)/math.ulp(b))))
             cuts = [a + (b-a)*i/count for i in range(count)] + [b]
             # Inclusive v5 bounds: the previous float and the next start are adjacent.
             for i in reversed(range(count)):
@@ -82,7 +139,19 @@ def split(path, store, job, db, start, end, mark, write):
         item = {key:meta[key] for key in ('start','end','first','last','lower_seq','upper_seq',
                 'events','initial_snapshot','missing_start','missing_end','interruptions','loss','legacy_events')}
         item.update(number=num, file=name, bytes=size, sha256=sha(final,job))
+        for key in ("loss","legacy_events","interruptions"):
+            summary[key]+=meta[key]
+        for key in ("missing_start","missing_end"):
+            summary[key] |= meta[key]
+        summary["missing_context"] |= meta["initial_snapshot"] is None
+        if meta["first"] is not None:
+            if previous is not None and not 0<=meta["first"]-previous<=65:
+                kind=db.execute("SELECT kind FROM events WHERE seq=?",(meta["lower_seq"],)).fetchone()[0]
+                if kind not in ("disconnected","startup","shutdown"):
+                    summary["interruptions"]+=1
+            previous=meta["last"]
         parts.append(item)
+        job.completed=len(parts)
         offset += meta['events']
         job.bytes += size
     if offset != job.total or any(math.nextafter(x['end'], math.inf)!=y['start'] for x,y in zip(parts,parts[1:])):

@@ -26,7 +26,7 @@ def decode(blob):
 def read(store):
     return sqlite3.connect(store.path.resolve().as_uri()+"?mode=ro",uri=True,timeout=10)
 
-def initial(db,start):
+def initial(db,start,job=None):
     prev=db.execute("SELECT observed,payload FROM versions WHERE source='states' AND observed<=? ORDER BY id DESC LIMIT 1",(start,)).fetchone()
     if not prev:
         return None,None
@@ -36,6 +36,7 @@ def initial(db,start):
             SELECT received,seq,body FROM baseline WHERE received>=? AND received<?
             UNION ALL SELECT received,seq,body FROM events INDEXED BY bytime WHERE received>=? AND received<?
             AND kind='state_changed') ORDER BY received,seq""",(when,start,when,start)):
+        if job and job.stop.is_set():job.check()
         d=json.loads(raw).get("data",{})
         uid=d.get("entity_id")
         if uid:
@@ -50,7 +51,7 @@ def assemble(path,store,mark,hours,job):
     end=time.time()
     with closing(read(store)) as db:
         db.execute("BEGIN")
-        db.set_progress_handler(lambda:int(job.stop.is_set()),10000)
+        db.set_progress_handler(getattr(job,"interrupt",lambda:int(job.stop.is_set())),10000)
         if mark is not None:
             span=db.execute("SELECT start,finish FROM windows WHERE mark=?",(mark,)).fetchone()
             if not span or span[1]>end:
@@ -75,7 +76,7 @@ def assemble(path,store,mark,hours,job):
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.8.8",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.8.9",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -90,6 +91,7 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
     meta["excluded"]=["Распознаваемые секреты"]+(["Тексты журналов и уведомлений","YAML","Сетевые адреса заменены кодами","Неизвестные поля и произвольные состояния"] if public else [])
     if public:meta["limitations"].append("Технические имена сохранены. Содержимое неподдерживаемых событий исключено. Причины ошибок переданы категориями.")
     job.phase="Чтение SQLite"
+    getattr(job,"parent",job).writing=0
     lo,hi,total=db.execute("SELECT min(seq),max(seq),count(*) FROM events INDEXED BY bytime WHERE received BETWEEN ? AND ?",(start,end)).fetchone()
     meta.update(lower_seq=lo,upper_seq=hi,evicted=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='evicted'").fetchone()[0])
     job.total=total
@@ -105,6 +107,7 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
                 raise OSError("reserve")
             name=f"part-{len(meta['parts']):06}.jsonl"
             out.writestr(name,bytes(buf))
+            getattr(job,"parent",job).writing=out.fp.tell()
             meta["parts"].append(dict(part,file=name,bytes=len(buf),sha256=hashlib.sha256(buf).hexdigest()))
             buf.clear()
             part.clear()
@@ -126,7 +129,7 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
         if base:
             stamp,states=base[0],decode(base[1])
         else:
-            stamp,states=initial(db,start)
+            stamp,states=initial(db,start,job)
         meta["initial_snapshot"]=stamp
         if states is not None:
             for uid,row in states.items():
@@ -192,4 +195,5 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
             job.check()
             if hashlib.sha256(z.read(p["file"])).hexdigest()!=p["sha256"]:
                 raise ValueError("Контрольная сумма не совпала")
+    getattr(job,"parent",job).writing=0
     return meta

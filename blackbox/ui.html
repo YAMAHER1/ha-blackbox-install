@@ -23,9 +23,15 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 .level{font-size:12px;font-weight:650;display:inline-block;padding:3px 8px;border-radius:6px;color:var(--dim);background:var(--soft)}
 .level.available{color:var(--accent)}.level.partial{background:#ffefd2;color:#85480c}.level.unavailable{background:#ffe5df;color:#8f2f25}
 #modules small{margin-top:7px}.audit{border-left:4px solid var(--accent)}
+#quality[data-grade="limited"]{color:#8f5100;background:#ffedc8}
+#quality[data-grade="error"]{color:#942433;background:#ffe1e7}
+#quality[data-grade="full"]{color:#105c3c;background:#d6fae5}
+#discard{margin-top:10px;font-size:13px;padding:7px 10px}
+#result progress{accent-color:var(--accent);height:12px}
+#phase{overflow-wrap:anywhere}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.8</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.9</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
@@ -58,11 +64,11 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <p>Для разбора системы целиком. Включает расширенный архив, карту связей, запуски автоматизаций, ошибки и состояние источников. Перед передачей проверьте содержимое.</p>
 <button id="audit" disabled>Подготовить аудит</button></article>
 <section id="result" aria-live="polite" hidden>
-<h2 id="phase"></h2><small id="details"></small><progress id="progress"></progress>
+<div class="row"><h2 id="phase"></h2><strong id="percent"></strong><span class="tag" id="quality" hidden></span></div><small id="details"></small><progress id="progress"></progress>
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
 <div class="row"><button id="send" class="primary" hidden>Подтвердить отправку</button><button id="cancel" hidden>Отменить</button>
 <a class="btn" id="download" download hidden>Скачать ZIP</a><a class="btn" id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть индекс GitHub</a><button id="copy" hidden>Копировать ссылку</button><button id="retry" hidden>Подготовить заново</button></div>
-<div id="volumes"></div><small id="hint"></small></section>
+<div id="volumes"></div><small id="hint"></small><div class="row"><small id="expiry"></small><button id="discard" hidden>Удалить выгрузку</button></div></section>
 <section><div class="row"><h2>Происшествия</h2><button id="mark">Зафиксировать происшествие</button></div>
 <p>Защищаются 15 минут до нажатия и 15 минут после. Снятие защиты возвращает записи под обычную ротацию.</p><div id="marks"></div></section>
 <section><details><summary>Доступ и локальная история</summary>
@@ -119,6 +125,7 @@ $('period').onchange=$('start').oninput=$('end').oninput=bounds;
 $('mark').onclick=()=>request('mark');$('local').onclick=()=>prepare('local');$('github').onclick=()=>prepare('github');
 $('ack').onchange=()=>{$('accept').disabled=!$('ack').checked};$('back').onclick=()=>$('privacy').close();
 $('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request(localMode,{...choice(),limit:$('limit').value,confirm:localMode})}};
+$('discard').onclick=()=>{if(confirm('Удалить подготовленные ZIP и манифест с сервера? История и метки сохранятся.'))request('discard',{ident:state.ident})};
 $('cancel').onclick=()=>request('cancel',{ident:state.ident});
 $('retry').onclick=()=>prepare(state.mode);
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(state.link);txt('hint','Ссылка скопирована')}catch{prompt('Скопируйте ссылку',state.link)}};
@@ -140,7 +147,7 @@ function storage(h){
  const s=h.storage;if(!s||s.used==null){txt('storage','Ожидаем показатели SQLite');txt('retention','');return}
  const delta=x=>x==null?'идёт замер':(x>0?'+':'')+x+' МиБ';
  txt('storage','SQLite '+s.db+' МиБ · занято страницами '+s.used+' МиБ · WAL '+s.wal+' МиБ. Изменение занятых страниц за час '+delta(s.hour)+', за сутки '+delta(s.day)+'.');
- txt('retention','За последний час '+s.events+' событий. Удалено по сроку '+s.removed+' с версии 0.8.8. Просрочено вне защиты '+s.expired+'. Защищённых окон '+s.windows+', событий в них '+s.protected+'.');
+ txt('retention','За последний час '+s.events+' событий. Удалено по сроку '+s.removed+' с версии 0.8.9. Просрочено вне защиты '+s.expired+'. Защищённых окон '+s.windows+', событий в них '+s.protected+'.');
 }
 async function get(path){let r=await fetch('./'+path,{cache:'no-store'});if(!r.ok)throw Error();return r.json()}
 function list(rows){
@@ -211,15 +218,24 @@ async function refresh(force=false){
   for(let id of ['status','size','depth','free','lost','evicted','phase'])txt(id,v[id]);
   txt('repo',v.saved?v.repo:'GitHub не подключён');show('setup',!v.saved||!!$('setup').querySelector('a'));
   show('result',v.ident);show('progress',v.active);
-  if(v.total){$('progress').max=v.total;$('progress').value=v.done}else $('progress').removeAttribute('value');
-  txt('details',[v.interval?range(...v.interval):'',v.bytes?(v.mode==='github'?'Данные и индекс ≈ ':'ZIP ')+(v.bytes/1048576).toFixed(2)+' МиБ':'',v.active&&v.total?v.done+' / '+v.total:''].filter(Boolean).join(' · '));
+  const clock=t=>[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n=>String(n).padStart(2,'0')).join(':');
+  $('progress').max=100;
+  if(v.total)$('progress').value=v.percent;else $('progress').removeAttribute('value');
+  txt('percent',v.total&&(v.active||v.percent===100)?v.percent+'%':'');
+  const grade={full:'Полная',limited:'С ограничениями',error:'Ошибка'}[v.quality];
+  show('quality',grade&&!v.active);txt('quality',grade||'');$('quality').dataset.grade=v.quality;
+  txt('details',[v.interval?range(...v.interval):'',v.active||v.download||v.ready||v.link?'Время '+clock(v.elapsed):'',
+    v.completed?'Готовых ZIP · '+v.completed:'',v.bytes?(v.mode==='github'?'Данные и индекс ≈ ':'Объём ZIP ')+(v.bytes/1e6).toFixed(2)+' МБ':'',
+    v.active&&v.total?v.done.toLocaleString('ru-RU')+' / '+v.total.toLocaleString('ru-RU'):''].filter(Boolean).join(' · '));
+  show('discard',v.download&&!v.active);
+  txt('expiry',v.cleanup_pending?'Не все временные файлы удалены. Повтор через 30 с.':v.remaining!=null?'До автоудаления · '+clock(v.remaining):'');
   show('review',v.ready);show('send',v.ready);txt('destination','Получатель · '+v.repo);
   $('send').onclick=()=>request('publish',{ident:v.ident,repo:v.repo,confirm:v.digest});
-  show('cancel',(v.active||v.ready)&&!v.committing);
+  show('cancel',(v.active||v.ready)&&!v.committing&&!v.cancelling);
   txt('download',v.mode==='audit'?'Скачать аудит · ZIP':'Скачать ZIP');volumes(v);storage(v.health);show('download',v.download&&!v.files?.length);if(v.download)$('download').href=v.download;
   show('link',v.link);show('copy',v.link);if(v.link)$('link').href=v.link;
   show('retry',v.ident&&!v.active&&!v.ready&&!v.link&&!v.download);
-  if(!v.link)txt('hint',v.files?.length?'Скачайте обзор, манифест и нужные части до следующей сборки или перезапуска.':v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
+  if(!v.link)txt('hint',v.files?.length?'Скачайте файлы до автоудаления, новой сборки или перезапуска приложения.':v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до автоудаления, новой сборки или перезапуска.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
   if(v.link&&$('hint').textContent!=='Ссылка скопирована')txt('hint','Пакет опубликован в приватном репозитории.');
  }catch{if(rev===revision){online=false;txt('status','Нет связи с приложением');show('send',false)}}
  bounds()

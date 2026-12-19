@@ -236,13 +236,13 @@ class Recorder:
             self.lost+=1
             return False
 
-    async def flush(self):
+    async def flush(self,stop=None):
         # Wait until every item already queued at this instant has committed.
         target=self.saved+self.q.qsize()+getattr(self,"inflight",0)
         if self.failed:
             return False
         for _ in range(120):
-            if self.failed or self.stop:return False
+            if self.failed or self.stop or (stop and stop.is_set()):return False
             if self.saved>=target:return True
             await asyncio.sleep(.1)
         return False
