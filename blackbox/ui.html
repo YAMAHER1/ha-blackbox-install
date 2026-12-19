@@ -40,7 +40,7 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 @media(max-width:720px){#rfPlot{grid-template-columns:repeat(8,minmax(0,1fr))}#rf .rfFields{grid-template-columns:1fr}}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.11</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.13</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
@@ -321,7 +321,9 @@ function diagnose(h){
  const alert=[];
  if(!h.online)alert.push('Нет связи с Home Assistant');
  if(h.error)alert.push(h.error);
- if(!h.available&&h.commit)alert.push('Мало места для выгрузки');
+ if(h.metrics_error)alert.push('Сбой статистики хранилища. Данные могут быть устаревшими.');
+ if(h.counters_stale)for(const id of ['size','depth','free','lost','evicted'])txt(id,'—');
+ if(!h.counters_stale&&!h.available&&h.commit)alert.push('Мало места для выгрузки');
  if(h.snapshot&&!h.states)alert.push('Нет снимка состояний');
  if(h.snapshot&&!h.config)alert.push('Проверьте доступ к конфигурации');
  if(h.snapshot&&now()-h.snapshot>720)alert.push('Снимок устарел');
@@ -345,8 +347,9 @@ async function refresh(force=false){
   if(force||Date.now()>next||!lastMarks){rows=await get('marks');next=Date.now()+10000}
   if(rev!==revision)return;
   if(rows)list(rows);
-  state=v;online=true;diagnose(v.health);
+  state=v;online=true;
   for(let id of ['status','size','depth','free','lost','evicted','phase'])txt(id,v[id]);
+  diagnose(v.health);
   txt('repo',v.saved?v.repo:'GitHub не подключён');show('setup',!v.saved||!!$('setup').querySelector('a'));
   show('result',v.ident);show('progress',v.active);
   const clock=t=>[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n=>String(n).padStart(2,'0')).join(':');

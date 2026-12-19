@@ -91,6 +91,8 @@ class Store:
         self.db.execute(f"PRAGMA max_page_count={(self.cap-16*MIB)//page}")
         self.next_clean = 0
         self.storage = {}
+        self.metrics_error = False
+        self.last_stats = {}
         self.next_sample = self.next_stats = 0
         self.db.execute("CREATE TABLE IF NOT EXISTS size_samples(ts INTEGER PRIMARY KEY, used INTEGER)")
         self.page = page
@@ -157,20 +159,38 @@ class Store:
             db.executemany("INSERT INTO events(received,boot,kind,body) VALUES(?,?,?,?)",
                            [(ts,self.boot,k,json.dumps(b,separators=(',',':'))) for ts,k,b in batch])
         self.evicted += removed
+        # The transaction has committed. Telemetry must not make the writer
+        # report this batch as lost or invalidate a confirmed manual mark.
+        self.last_ms=round((time.monotonic()-tick)*1000,2)
+        try:
+            stats = self._post_commit(now, free, walbytes)
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
+            return dict(self.last_stats, metrics_error=True, counters_stale=True)
+        self.last_stats = stats
+        return stats
+
+    def _post_commit(self, now, free, walbytes):
+        db = self.db
         if now>=self.next_stats:
             try:
                 self.measure(now,walbytes)
-            except (sqlite3.Error,OSError):
-                # The event batch has committed. A metrics failure is not event loss.
+                self.metrics_error = False
+            except (sqlite3.Error,OSError,ValueError,TypeError,OverflowError):
                 self.storage={}
+                self.metrics_error = True
                 self.next_stats=now+60
-        self.last_ms=round((time.monotonic()-tick)*1000,2)
         size=self.path.stat().st_size
-        used=size+walbytes+self.path.with_name(self.path.name+"-shm").stat().st_size
+        shm=self.path.with_name(self.path.name+"-shm")
+        try:
+            shared = shm.stat().st_size
+        except FileNotFoundError:
+            shared = 0
+        used=size+walbytes+shared
         elapsed=time.monotonic()-self.started
         growth=max(0,size-self.start_bytes)/MIB*86400/elapsed if elapsed>=300 else 0
         pct=round(100*used/self.cap,1)
-        return dict(storage=self.storage,mib=round(used/MIB,2), free=free//MIB, wal=round(walbytes/MIB,2),
+        return dict(storage=self.storage,metrics_error=self.metrics_error,counters_stale=False,
+                    mib=round(used/MIB,2), free=free//MIB, wal=round(walbytes/MIB,2),
                     percent=pct,warning=max((v for v in (70,85,95) if pct>=v),default=0),
                     daily=round(growth,1),hours_left=round(max(0,self.cap-used)/MIB*24/growth,1) if growth else None,
                     write_ms=self.last_ms,evicted=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='evicted'").fetchone()[0],
@@ -216,7 +236,9 @@ class Recorder:
     def __init__(self, store):
         self.store = store
         self.q = asyncio.Queue(5000)
+        self._pending_loss = None
         self.saved = self.lost = self.reported = self.invalid = 0
+        self.write_losses = 0
         self.online = self.failed = self.stop = False
         self.stats = {}
 
@@ -230,51 +252,93 @@ class Recorder:
         self.last_metrics=0
         self.radio=Radio(self)
         self.emit("startup",dict(previous_commit=store.last))
+    def _reject(self):
+        self.lost += 1
+        if self._pending_loss is None:
+            self._pending_loss = (time.time(), "loss", {"count": 0})
+        self._pending_loss[2]["count"] += 1
+
     def emit(self,kind,body):
+        # Carry a gap with the first accepted event after it. This keeps
+        # the boundary even while an earlier batch is being committed.
+        row = (time.time(),kind,body)
+        if self._pending_loss is not None:
+            row += (self._pending_loss,)
         try:
-            self.q.put_nowait((time.time(),kind,body))
+            self.q.put_nowait(row)
+            self._pending_loss = None
             self.peak=max(self.peak,self.q.qsize())
             return True
         except asyncio.QueueFull:
-            self.lost+=1
+            self._reject()
             return False
 
     async def flush(self,stop=None):
         # Wait until every item already queued at this instant has committed.
         target=self.saved+self.q.qsize()+getattr(self,"inflight",0)
+        loss_target, failures = self.lost, self.write_losses
         if self.failed:
             return False
         for _ in range(120):
             if self.failed or self.stop or (stop and stop.is_set()):return False
-            if self.saved>=target:return True
+            if self.write_losses != failures:return False
+            if self.saved>=target and self.reported>=loss_target:return True
             await asyncio.sleep(.1)
         return False
 
+    def _service_rows(self):
+        batch = []
+        if self._pending_loss is not None:
+            batch.append(self._pending_loss)
+            self._pending_loss = None
+        if not self.stop and time.monotonic() >= self.next_pulse:
+            batch.append((time.time(),"heartbeat",dict(online=self.online)))
+            self.next_pulse = time.monotonic()+30
+        if self.store.extended and time.monotonic()>=self.last_metrics:
+            metrics=dict(queue=self.q.qsize(),peak=self.peak,write_ms=self.store.last_ms,cpu_s=time.process_time(),
+                mib=self.stats.get("mib",0),free_mib=self.stats.get("free",0),wal_mib=self.stats.get("wal",0))
+            try:
+                import resource
+                metrics["load_1m"],metrics["load_5m"],_=os.getloadavg()
+                metrics["rss_mib"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024
+            except (ImportError,OSError,AttributeError):
+                pass
+            batch.append((time.time(),"diagnostics",dict(source="recorder",metrics=metrics)))
+            self.last_metrics=time.monotonic()+60
+            self.peak=0
+        return batch
+
     async def writer(self):
+        # Reserve a position after the current FIFO tail for up to three
+        # service rows. Do not displace user events, even at capacity.
+        markers = []
+        gap = 0
+        gap_at = None
         while True:
-            if not self.stop and self.q.qsize()<500:
+            if not self.stop and not markers and self.q.qsize()<500:
                 await asyncio.sleep(1)
-            batch = [self.q.get_nowait() for _ in range(min(500,self.q.qsize()))]
-            lost = self.lost
-            size = len(batch)
+            if not markers:
+                ahead = self.q.qsize()
+                markers = self._service_rows()
+            size = min(500, ahead)
+            batch = []
+            marked = 0
+            if gap:
+                batch.append((gap_at, "loss", {"count": gap}))
+            for _ in range(size):
+                row = self.q.get_nowait()
+                if len(row) == 4:
+                    batch.append(row[3])
+                    marked += row[3][2]["count"]
+                    row = row[:3]
+                batch.append(row)
             self.inflight=size
-            if not self.stop and time.monotonic() >= self.next_pulse:
-                batch.append((time.time(),"heartbeat",dict(online=self.online)))
-                self.next_pulse = time.monotonic()+30
-            if self.store.extended and time.monotonic()>=self.last_metrics:
-                metrics=dict(queue=self.q.qsize(),peak=self.peak,write_ms=self.store.last_ms,cpu_s=time.process_time(),
-                    mib=self.stats.get("mib",0),free_mib=self.stats.get("free",0),wal_mib=self.stats.get("wal",0))
-                try:
-                    import resource
-                    metrics["load_1m"],metrics["load_5m"],_=os.getloadavg()
-                    metrics["rss_mib"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024
-                except (ImportError,OSError,AttributeError):
-                    pass
-                batch.append((time.time(),"diagnostics",dict(source="recorder",metrics=metrics)))
-                self.last_metrics=time.monotonic()+60
-                self.peak=0
-            if lost > self.reported:
-                batch.append((time.time(),"loss",dict(count=lost-self.reported)))
+            ahead -= size
+            if not ahead:
+                if markers and markers[0][1] == "loss":
+                    marked += markers[0][2]["count"]
+                batch.extend(markers)
+                markers = []
             try:
                 self.stats = await asyncio.to_thread(self.store.write,batch,time.time())
                 self.saved += size
@@ -282,13 +346,18 @@ class Recorder:
                 self.committed_at=time.time()
                 self.error=""
                 if batch:self.committed=batch[-1][0]
-                self.reported = lost
+                self.reported += gap + marked
+                gap, gap_at = 0, None
                 self.failed = False
             except (OSError, sqlite3.Error,ValueError,TypeError) as err:
                 self.inflight=0
                 self.error={"reserve":"Недостаточно свободного места для резерва","protected quota":"Метки заняли лимит базы"}.get(str(err),"Ошибка записи базы")
                 self.failed = True
                 self.lost += size
+                self.write_losses += size
+                gap += size + marked
+                if gap and gap_at is None:
+                    gap_at = batch[0][0]
                 if not self.stop:
                     await asyncio.sleep(4)
             for stamp,kind,body in batch:
@@ -299,6 +368,19 @@ class Recorder:
                     if future and not future.done():
                         future.set_result(not self.failed)
             if self.stop and self.q.empty():
+                # One final attempt if the last batch failed or the queue
+                # overflowed during the write. Never loop on a full disk or
+                # turn a failed mark into a success.
+                remaining = self.lost - self.reported
+                if remaining > 0:
+                    now = time.time()
+                    stamp = self._pending_loss[0] if self._pending_loss else now
+                    row = (gap_at if gap_at is not None else stamp, "loss", {"count": remaining})
+                    try:
+                        self.stats = await asyncio.to_thread(self.store.write, [row], now)
+                        self.reported += remaining
+                    except (OSError, sqlite3.Error, ValueError, TypeError):
+                        self.failed = True
                 return
 
     async def connection(self, session, token, url):
@@ -365,7 +447,7 @@ class Recorder:
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):
                             self.invalid+=1
-                            self.lost+=1
+                            self._reject()
             finally:
                 if worker:
                     worker.cancel()

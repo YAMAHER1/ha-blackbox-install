@@ -76,7 +76,7 @@ def assemble(path,store,mark,hours,job):
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.8.11",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.8.13",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -161,12 +161,25 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
                 add("snapshots",t,dict(source=src,observed=t,key=key,value=val))
         if audit:audit.prepare()
         job.phase="Запись событий"
+        continuity = meta["continuity"] = dict(clock_reversals=0, pauses_over_65s=0,
+            boot_changes=0, sequence_jumps=0, first_anomaly_seq=None)
+        previous_seq = previous_boot = None
         if total:
             for seq,t,boot,kind,body in db.execute("""SELECT seq,received,boot,kind,body FROM events NOT INDEXED
                     WHERE seq BETWEEN ? AND ? AND received BETWEEN ? AND ? ORDER BY seq""",(lo,hi,start,end)):
                 if job.done%256==0:
                     job.check()
                 d=json.loads(body)
+                if previous_seq is not None:
+                    dt = t-meta["last"]
+                    continuity["clock_reversals"] += int(dt < 0)
+                    continuity["pauses_over_65s"] += int(dt > 65)
+                    continuity["boot_changes"] += int(previous_boot != boot)
+                    continuity["sequence_jumps"] += int(seq != previous_seq+1)
+                    if (continuity["first_anomaly_seq"] is None and
+                            (dt < 0 or dt > 65 or previous_boot != boot or seq != previous_seq+1)):
+                        continuity["first_anomaly_seq"] = seq
+                previous_seq, previous_boot = seq, boot
                 if kind=="loss":
                     meta["loss"]+=d.get("count",0)
                 if kind in ("disconnected","startup","shutdown") or (meta["last"] is not None and not 0<=t-meta["last"]<=65):

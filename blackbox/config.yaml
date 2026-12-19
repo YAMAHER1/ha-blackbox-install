@@ -1,6 +1,6 @@
 name: HA BlackBox
 slug: ha_blackbox
-version: "0.8.11"
+version: "0.8.13"
 description: Регистрация событий и снимков Home Assistant за 72 часа
 arch: [amd64, aarch64]
 startup: application

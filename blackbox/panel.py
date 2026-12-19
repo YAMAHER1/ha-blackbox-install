@@ -245,6 +245,9 @@ def panel(rec,peer="172.30.32.2",options=None):
             if meta["missing_start"] or meta["missing_end"]:issues.append("неполные границы")
             if meta["loss"]:issues.append("потеряно при записи "+str(meta["loss"]))
             if meta["interruptions"]:issues.append("разрывы или перезапуски "+str(meta["interruptions"]))
+            continuity = meta.get("continuity",meta)
+            if continuity.get("sequence_jumps"):issues.append("скачки seq "+str(continuity["sequence_jumps"]))
+            if continuity.get("boot_changes"):issues.append("смены запуска "+str(continuity["boot_changes"]))
             if meta.get("missing_context") or meta.get("initial_snapshot",1) is None:issues.append("нет начального снимка")
             if meta.get("legacy_events"):issues.append("есть старые записи")
             j.quality="limited" if issues else "full"
@@ -463,7 +466,9 @@ def panel(rec,peer="172.30.32.2",options=None):
         details=checkpoint[1] if checkpoint else {}
         sources=details.get("sources",[])
         missing=details.get("unavailable",{})
+        stale = s.get("counters_stale",False)
         health=dict(cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
+            metrics_error=s.get("metrics_error",False),counters_stale=stale,
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
             commit=rec.committed,events=rec.saved,error=rec.error,
             snapshot=checkpoint[0] if checkpoint else None,online=rec.online,
@@ -473,7 +478,8 @@ def panel(rec,peer="172.30.32.2",options=None):
             percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
         return web.json_response(dict(health=health,status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
             depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
-            lost=s.get("lost",0)+max(0,rec.lost-rec.reported),evicted=s.get("evicted",0),
+            lost=None if stale else s.get("lost",0)+max(0,rec.lost-rec.reported),
+            evicted=None if stale else s.get("evicted",0),
             cleanup_pending=bool(retry),
             phase=("Отмена выполняется…" if job.active and job.stop.is_set() else
                    job.pressure if job.active and job.pressure else job.phase) if job else "Нет активной выгрузки",

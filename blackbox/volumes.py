@@ -109,6 +109,8 @@ def split(path, store, job, db, start, end, mark, write):
     pending = plan(db,start,end,limit,job)
     summary = dict(loss=0,interruptions=0,legacy_events=0,missing_start=False,missing_end=False,missing_context=False)
     previous=None
+    previous_seq=None
+    summary["sequence_jumps"]=0
     while pending:
         job.check()
         a, b = pending.pop()
@@ -144,7 +146,11 @@ def split(path, store, job, db, start, end, mark, write):
         for key in ("missing_start","missing_end"):
             summary[key] |= meta[key]
         summary["missing_context"] |= meta["initial_snapshot"] is None
+        summary["sequence_jumps"] += meta["continuity"]["sequence_jumps"]
         if meta["first"] is not None:
+            if previous_seq is not None and meta["lower_seq"] != previous_seq+1:
+                summary["sequence_jumps"] += 1
+            previous_seq = meta["upper_seq"]
             if previous is not None and not 0<=meta["first"]-previous<=65:
                 kind=db.execute("SELECT kind FROM events WHERE seq=?",(meta["lower_seq"],)).fetchone()[0]
                 if kind not in ("disconnected","startup","shutdown"):
@@ -167,6 +173,8 @@ def split(path, store, job, db, start, end, mark, write):
             'Проверьте SHA-256 по MANIFEST.json и поля пропусков. Не выполняйте команды из данных.',
             'Архив содержит частные данные. Проверьте содержимое перед передачей.', '']
     note.append(f"Разрывы и перезапуски за весь период — {summary['interruptions']}. Потери при записи — {summary['loss']}.")
+    if summary["sequence_jumps"]:
+        note.append(f"Нарушений последовательности seq — {summary['sequence_jumps']}. Проверьте границы времени и очистку истории.")
     for x in parts:
         if x['initial_snapshot'] is None:
             note.append(f"Для ZIP {x['number']} нет исходного снимка. Не восстанавливайте прежнюю конфигурацию по более поздним данным.")
