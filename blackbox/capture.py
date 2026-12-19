@@ -148,11 +148,22 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
                     unavailable[src]="no_data_or_access"
                     continue
                 times[src]=time.time()
+                if src=="integrations" and hasattr(rec,"radio"):
+                    zha=[x.get("entry_id") for x in rows if isinstance(x,dict)
+                         and x.get("domain")=="zha" and x.get("state")=="loaded"]
+                    entry=zha[0] if len(zha)==1 else None
+                    if rec.radio.entry!=entry:
+                        rec.radio.previous=None
+                        rec.radio.entry=entry
                 if src=="entities":
                     devices.clear()
                     devices.update({x["entity_id"]:x["device_id"] for x in rows if x.get("device_id")})
                 snapshots[src]=await asyncio.to_thread(lambda:dump(project(src,rows)))
                 if src=="states":
+                    if hasattr(rec,"radio") and rec.radio.sensor:
+                        sensor=rec.radio.sensor
+                        rec.radio.sensor_report(next((x for x in rows if x.get("entity_id")==sensor),
+                                                     {"entity_id":sensor,"state":None}))
                     versions={x["entity_id"]:x["attributes"]["installed_version"] for x in rows
                         if x["entity_id"].startswith("update.") and (x.get("attributes") or {}).get("installed_version")}
                     snapshots["versions"]=dump(scrub(versions))

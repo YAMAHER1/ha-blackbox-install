@@ -29,13 +29,45 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 #discard{margin-top:10px;font-size:13px;padding:7px 10px}
 #result progress{accent-color:var(--accent);height:12px}
 #phase{overflow-wrap:anywhere}
+#rf details[open]{display:grid;gap:12px}#rf summary{font-weight:600}
+#rfPlot{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px}
+#rfPlot div{display:grid;gap:3px;text-align:center;border-radius:6px;padding:3px;background:var(--soft);font-size:12px}
+#rfPlot b{font-variant-numeric:tabular-nums}#rfPlot i{align-self:end;height:48px;border-radius:4px;display:block;background:linear-gradient(to top,var(--accent) var(--level),transparent var(--level))}
+#rfPlot .used{outline:2px solid #d88a23}#rfPlot .used i{background:linear-gradient(to top,#d88a23 var(--level),transparent var(--level))}
+#rf .rfFields{display:grid;gap:8px;grid-template-columns:repeat(3,minmax(0,1fr));font-size:14px}
+#rf select{width:100%;margin-top:5px}.rfTable{max-height:340px;overflow:auto;min-width:0}
+.rfTable table{border-collapse:collapse;font-size:13px;width:100%}.rfTable :is(th,td){text-align:left;padding:7px;border-bottom:1px solid var(--line);white-space:nowrap}.rfTable th{position:sticky;top:0;background:var(--card)}
+@media(max-width:720px){#rfPlot{grid-template-columns:repeat(8,minmax(0,1fr))}#rf .rfFields{grid-template-columns:1fr}}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.10</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.11</span></header>
 <div id="err" role="alert" hidden></div>
-<section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
+<section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
 <section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
+<section id="rf">
+<div class="row"><h2>Радиоэфир Zigbee</h2><span class="tag" id="rfBadge">Ожидание ZHA</span></div>
+<p id="rfInfo"></p><div id="rfPlot" hidden></div>
+<small id="rfDetails"></small><small id="rfCounts"></small>
+<details id="rfOptions"><summary>Замеры и канал Wi-Fi</summary>
+<div class="rfFields">
+<label>Канал Wi-Fi 2,4 ГГц<select id="rfCh"><option value="0">Неизвестен</option></select></label>
+<label>Ширина Wi-Fi<select id="rfWidth"><option value="unknown">Неизвестна</option><option value="20">20 МГц</option><option value="40">40 МГц · сторона неизвестна</option><option value="40+">40 МГц · дополнительный выше</option><option value="40-">40 МГц · дополнительный ниже</option></select></label>
+<label>Период опроса<select id="rfPeriod"><option value="0">Только вручную</option><option value="15">15 минут</option><option value="30">30 минут</option><option value="60">1 час</option><option value="120">2 часа</option></select></label>
+</div>
+<small id="rfSource"></small>
+<p>Активный замер на несколько секунд занимает координатор и может задержать доставку команд. Частоты сети не меняются. Запускайте измерения, когда такая задержка допустима.</p>
+<div class="row"><button id="rfSave">Сохранить параметры</button><button id="rfScan" class="primary">Измерить сейчас</button></div>
+</details>
+<details id="rfRoutes"><summary>История связи через ретранслятор</summary>
+<div class="rfFields">
+<label>Устройство<select id="rfTarget"></select></label><label>Ретранслятор<select id="rfVia"></select></label>
+<label>Период<select id="rfHours"><option value="1">1 час</option><option value="3">3 часа</option><option value="12" selected>12 часов</option><option value="24">24 часа</option><option value="72">72 часа</option></select></label>
+</div>
+<button id="rfRead">Проверить историю</button>
+<small>Таблицы из кеша ZHA. Момент чтения может отличаться от времени обновления таблицы. LQI показан на стороне приёмника. Прочерк означает отсутствие данных.</small>
+<p id="rfRouteSummary"></p><div class="rfTable" id="rfTable"></div></details>
+</section>
 <section id="check">
 <div class="row"><h2>Проверка системы</h2><span class="tag" id="verdict">Запускаемся…</span></div>
 <p id="summary">Проверяем подключение к Home Assistant и запись данных.</p>
@@ -133,16 +165,29 @@ $('retry').onclick=()=>prepare(state.mode);
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(state.link);txt('hint','Ссылка скопирована')}catch{prompt('Скопируйте ссылку',state.link)}};
 let volumeKey;
 function volumes(v){
- const items=v.files||[],key=v.ident+':'+items.length;
+ const items=v.files||[],key=v.ident+':'+items.length+':'+v.download;
  if(key===volumeKey)return;
  volumeKey=key;
  const root=$('volumes');root.replaceChildren();
+ function digest(suffix){
+  const btn=document.createElement('button'),sum=document.createElement('small');
+  sum.style.overflowWrap='anywhere';btn.textContent='Показать SHA-256';
+  btn.onclick=async()=>{
+   btn.disabled=true;
+   try{const m=await get('transfer/'+v.ident+suffix+'?meta=1');
+    sum.textContent=m.sha256+' · '+m.total_bytes+' байт'
+   }catch{sum.textContent='Не удалось получить контрольную сумму. Повторите попытку.'}
+   finally{btn.disabled=false}
+  };
+  root.append(btn,sum)
+ }
+ if(v.download&&!items.length)digest('');
  for(const x of items){
   const row=document.createElement('div'),a=document.createElement('a'),info=document.createElement('small');
   row.className='row';a.className='btn';a.download=x.file;a.href=v.download+'/'+encodeURIComponent(x.file);
   a.textContent=x.number?'ZIP '+x.number+' / '+(items.length-2)+' · '+(x.bytes/1e6).toFixed(2)+' МБ':x.file.endsWith('.md')?'Обзор · START.md':'Скачать MANIFEST.json';
   info.textContent=x.number?range(x.start,x.end)+' · '+x.events+' событий'+(x.loss||x.interruptions||x.missing_start||x.missing_end||x.initial_snapshot==null?' · проверить полноту':''):'';
-  row.append(a,info);root.append(row)
+  row.append(a,info);root.append(row);digest('/'+encodeURIComponent(x.file))
  }
 }
 function storage(h){
@@ -187,7 +232,91 @@ function renderModules(h){
   line.append(title,badge);block.append(line,note);list.append(block)
  }
 }
+// Radio measurements and topology queries stay behind Supervisor Ingress.
+for(let n=1;n<=13;n++)$('rfCh').add(new Option(String(n),String(n)));
+let rfCurrent='',rfForm='',rfDirty=false;
+for(const el of ['rfCh','rfWidth','rfPeriod'])$(el).onchange=()=>{rfDirty=true};
+function radioStatus(r){
+ if(!r)return;
+ const s=r.sample||{},w=r.wifi||{},present=s.energy&&Object.keys(s.energy).length;
+ const key=JSON.stringify([r.interval,w,r.sensor,r.detected]);
+ if(key!==rfForm&&!rfDirty){
+  $('rfPeriod').value=String(r.interval);
+  $('rfCh').disabled=r.sensor;$('rfCh').value=String(r.sensor?r.detected||0:w.wifi_channel||0);
+  $('rfWidth').value=w.wifi_width||'unknown';rfForm=key
+ }
+ txt('rfSource',r.sensor?'Канал берётся из датчика HA. Ширину укажите вручную.':'Укажите фактические параметры точки доступа. При автоматическом выборе канала проверяйте их после перезагрузки роутера.');
+ txt('rfBadge',r.busy?'Измерение…':!r.ready?'Ожидание ZHA':r.interval?'Каждые '+r.interval+' мин':'Вручную');
+ $('rfSave').disabled=r.busy||pending;
+ $('rfScan').disabled=!r.ready||r.busy||pending||r.wait>0||state.active||!state.health?.online;
+ txt('rfScan',r.wait&&!r.busy?'Повтор через '+r.wait+' с':'Измерить сейчас');
+ const stamp=JSON.stringify([s,key]);
+ if(stamp===rfCurrent)return;rfCurrent=stamp;
+ const desc={offline:'Нет соединения с HA',busy:'Замер пропущен ради записи событий',no_zha:'Нет загруженной ZHA',denied:'Нет доступа к диагностике ZHA',timeout:'Координатор не ответил вовремя',too_large:'Превышен размер диагностики',unavailable:'Нет данных о радиоэфире',invalid:'Ошибка получения диагностики',partial:'Неполный замер'};
+ const overlap={unknown:'Для сравнения нужны данные Wi-Fi и Zigbee',primary:'Частота Zigbee попадает в основную полосу Wi-Fi',secondary:'Пересечение с дополнительной полосой Wi-Fi',possible:'Возможно пересечение, уточните ширину и сторону дополнительной полосы',outside:'По указанным каналам пересечения нет'};
+ let str=s.at?fmt(s.at)+' · '+(desc[s.state]||'Замер получен'):'Измерений после запуска или изменения параметров пока нет.';
+ if(s.channel)str+=' · Zigbee '+s.channel+' ('+(2405+5*(s.channel-11))+' МГц)';
+ if(s.wifi_channel)str+=' · Wi-Fi '+s.wifi_channel+(s.wifi_source==='sensor'?' по датчику':' по данным от '+fmt(s.wifi_at));
+ txt('rfInfo',str);
+ const plot=$('rfPlot');plot.replaceChildren();show('rfPlot',!!present);
+ if(present)for(let k=11;k<=26;k++){
+  const box=document.createElement('div'),num=document.createElement('b'),bar=document.createElement('i'),val=document.createElement('span');
+  if(k===s.channel)box.className='used';num.textContent=k;
+  const en=s.energy[k];bar.style.setProperty('--level',(en??0)+'%');val.textContent=en==null?'—':Math.round(en);
+  box.title=k+' · '+(2405+(k-11)*5)+' МГц · '+(en??'—');
+  box.append(num,bar,val);plot.append(box)
+ }
+ txt('rfDetails',s.at?(overlap[s.overlap]||overlap.unknown)+'. '+(present?'Энергия от 0 до 100. Рабочий канал выделен. Источник сигнала по замеру неизвестен.':''):'Проверьте параметры Wi-Fi и выберите режим измерений.');
+ const d=s.delta;
+ txt('rfCounts',d?'По всей сети с '+fmt(s.since)+' · успешных '+(d.ok??'—')+' · отказов '+(d.failed??'—')+(s.failure_pct!=null?' ('+s.failure_pct+'%)':'')+' · повторов '+(d.retry??'—')+' · поисков пути '+(d.discoveries??'—')+' · ошибок CCA '+(d.cca??'—'):s.boundary?'Для статистики передач нужен следующий сопоставимый замер.':'');
+}
+$('rfSave').onclick=async()=>{
+ const interval=$('rfPeriod').value;
+ if(interval!=='0'&&!confirm('Раз в '+interval+' мин выполнять активный замер ZHA? Команды Zigbee могут задержаться.'))return;
+ rfForm='';rfDirty=false;
+ await request('radio_settings',{interval,channel:$('rfCh').value,width:$('rfWidth').value,confirm:'active'});
+};
+$('rfScan').onclick=async()=>{
+ if(rfDirty){error('Сначала сохраните параметры радиоэфира.');return}
+ if(confirm('Запустить активный замер ZHA? На несколько секунд возможна задержка команд.'))await request('radio_scan',{confirm:'active'});
+};
+async function paths(params=''){
+ const r=await fetch('./radio/paths'+params,{cache:'no-store'});
+ if(!r.ok)throw Error('Не удалось получить историю ZHA.');
+ return r.json()
+}
+$('rfRoutes').ontoggle=async()=>{
+ if(!$('rfRoutes').open)return;
+ try{
+  const {devices}=await paths();
+  for(const name of ['rfTarget','rfVia']){
+   const select=$(name),prev=select.value;select.replaceChildren(new Option('Выберите устройство',''));
+   for(const x of devices)select.add(new Option(x.name+' · '+x.nwk.toString(16).padStart(4,'0'),x.id));
+   select.value=prev
+  }
+  if(!devices.length)txt('rfRouteSummary','В последнем снимке нет данных ZHA.')
+ }catch(e){error(e.message)}
+};
+$('rfRead').onclick=async()=>{
+ const target=$('rfTarget').value,via=$('rfVia').value,hours=$('rfHours').value;
+ $('rfTable').replaceChildren();txt('rfRouteSummary','');
+ if(!target||!via||target===via){txt('rfRouteSummary','Выберите два разных устройства.');return}
+ $('rfRead').disabled=true;
+ try{
+  const {samples,truncated,target_tables,via_tables,last_seen_count}=await paths('?'+new URLSearchParams({target,via,hours}));
+  const labels={via:'Через выбранный узел',direct:'Напрямую',other:'Другой узел',missing_node:'Узел отсутствует',unknown:'Неизвестно',no_entry:'Нет записи',not_active:'Неактивен',discovery:'Идёт поиск'};
+  const known=samples.filter(x=>x.route!=='missing_node');
+  txt('rfRouteSummary','Снимков с обоими узлами — '+known.length+' из '+samples.length+'. Активных записей с выбранным первым узлом — '+known.filter(x=>x.route==='via').length+'. Различных непустых таблиц соседей с учётом LQI у устройства — '+target_tables+', у ретранслятора — '+via_tables+'. Разных отметок последней связи устройства — '+last_seen_count+'.'+(target_tables===1&&last_seen_count>1?' Время связи менялось, таблица оставалась одинаковой. Возможно, ZHA использовала кеш.':'')+(truncated?' Показаны последние 1000 снимков.':''));
+  if(!samples.length)return;
+  const t=document.createElement('table');
+  for(const [i,row] of [['Снимок','От координатора','От ретранслятора','LQI на устройстве','LQI на ретрансляторе','Последняя связь с устройством'],...samples.reverse().map(x=>[fmt(x.observed),labels[x.route]+(x.next_hop&&['other','discovery'].includes(x.route)?' · '+x.next_hop:''),labels[x.via_route],x.at_target,x.at_via,x.last_seen||'—'])].entries()){
+   const tr=t.insertRow();for(const val of row){const cell=document.createElement(i?'td':'th');cell.textContent=val??'—';tr.append(cell)}
+  }
+  $('rfTable').append(t)
+ }catch(e){error(e.message)}finally{$('rfRead').disabled=false}
+};
 function diagnose(h){
+ radioStatus(h.radio);
  renderModules(h);
  const alert=[];
  if(!h.online)alert.push('Нет связи с Home Assistant');

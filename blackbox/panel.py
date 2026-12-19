@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import os
 import html, hashlib, zipfile
 import secrets
 import shutil
@@ -11,9 +13,11 @@ from pathlib import Path
 from aiohttp import web,ClientError
 if __package__:
     from .archive import assemble,read
+    from .paths import history
     from .github_export import Export,send,PublishError
 else:
     from archive import assemble,read
+    from paths import history
     from github_export import Export,send,PublishError
 
 class Cancelled(Exception):
@@ -38,6 +42,7 @@ class Job:
         self.active=True
         self.download=self.link=None
         self.files=[]
+        self.hashes={}
         self.limit=0
         self.ident=secrets.token_hex(12)
         self.rec=rec
@@ -102,6 +107,38 @@ class Job:
             if delay and self.stop.wait(delay):raise Cancelled()
             return
 
+def transfer_part(j, path, name, offset, limit, meta):
+    """Read an immutable export in a worker. Never decode ZIP bytes as text."""
+    def fingerprint(f):
+        s=os.fstat(f.fileno())
+        return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
+    with path.open("rb") as f:
+        key=fingerprint(f)
+        total=key[2]
+        if offset<0 or (offset and offset>=total) or not 1<=limit<=196608:
+            raise ValueError()
+        cached=j.hashes.get(path)
+        if not cached or cached[0]!=key:
+            h=hashlib.sha256()
+            while buf:=f.read(262144):
+                h.update(buf)
+            cached=key,h.hexdigest()
+        info=dict(file=name,total_bytes=total,sha256=cached[1],encoding="base64")
+        if not meta:
+            f.seek(offset)
+            buf=f.read(limit)
+            end=offset+len(buf)
+            if end!=min(offset+limit,total):
+                raise OSError()
+            info.update(offset=offset,size=len(buf),next_offset=end if end<total else None,
+                        chunk_sha256=hashlib.sha256(buf).hexdigest(),
+                        data=base64.b64encode(buf).decode("ascii"))
+        if fingerprint(f)!=key:
+            raise OSError()
+        j.hashes[path]=cached
+        return info
+
+
 def panel(rec,peer="172.30.32.2",options=None):
     store=rec.store
     csrf=secrets.token_hex(24)
@@ -113,6 +150,7 @@ def panel(rec,peer="172.30.32.2",options=None):
         raise ValueError()
     job=task=None
     export.locked=lambda:bool(job and (job.active or job.ready))
+    rec.radio.paused=lambda:bool(job and job.active)
     retry=set()
     def remove_file(file):
         try:
@@ -278,13 +316,27 @@ def panel(rec,peer="172.30.32.2",options=None):
         form=await req.post()
         cmd=form.get("action")
         expire()
+        if cmd in ("radio_settings","radio_scan"):
+            if cmd=="radio_settings":
+                try:
+                    interval=int(form["interval"])
+                    if interval and form.get("confirm")!="active":
+                        raise ValueError()
+                    rec.radio.configure(interval,int(form["channel"]),form["width"])
+                except (KeyError,ValueError):
+                    raise web.HTTPBadRequest(text="Проверьте канал, ширину и согласие на замеры.")
+                except (RuntimeError,OSError):
+                    raise web.HTTPConflict(text="Не удалось сохранить параметры. Проверьте запись и дождитесь завершения замера.")
+            elif form.get("confirm")!="active" or not rec.radio.request():
+                raise web.HTTPConflict(text="Замер недоступен. Проверьте ZHA и состояние записи.")
+            return web.json_response({"ok":True})
         if cmd=="discard":
             if not job or job.active or not job.download or form.get("ident")!=job.ident:
                 raise web.HTTPConflict(text="Выгрузка уже удалена или изменилась")
             release(job,"Выгрузка удалена")
             return web.json_response({"ok":True})
         if cmd=="clear":
-            if not opts.get("settings_unlocked") or form.get("confirm")!="УДАЛИТЬ" or export.locked() or rec.pending:
+            if not opts.get("settings_unlocked") or form.get("confirm")!="УДАЛИТЬ" or export.locked() or rec.pending or rec.radio.busy or rec.radio.pending:
                 raise web.HTTPForbidden(text="Проверьте подтверждение и завершите выгрузку")
             if await asyncio.to_thread(marks):
                 raise web.HTTPConflict(text="Сначала снимите защиту со всех меток")
@@ -304,6 +356,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             if job and job.download:discard(job)
             job=None
             rec.checkpoint=None
+            rec.radio.last=rec.radio.previous=None
             rec.emit("history_cleared",dict(at=cutoff))
         elif cmd=="mark":
             if rec.failed or rec.pending:
@@ -371,15 +424,37 @@ def panel(rec,peer="172.30.32.2",options=None):
         if req.headers.get("Accept")=="application/json":
             return web.json_response({"ok":True})
         raise web.HTTPSeeOther(location="./")
-    async def download(req):
+    def selected(req):
         expire()
-        if not job or not job.download or job.ident!=req.match_info["ident"]:
+        if (not job or job.active or not job.download or job.mode not in ("local","audit")
+                or job.ident!=req.match_info["ident"]):
             raise web.HTTPNotFound()
         name=req.match_info.get("name")
         if name:
             if not any(item["file"]==name for item in job.files):raise web.HTTPNotFound()
-            return web.FileResponse(folder/name,headers={"Content-Disposition":f"attachment; filename={name}"})
-        return web.FileResponse(job.download,headers={"Content-Disposition":f"attachment; filename=blackbox-{job.mode}-{job.ident}.zip"})
+            return job,folder/name,name
+        return job,job.download,job.download.name if job.files else f"blackbox-{job.mode}-{job.ident}.zip"
+    async def download(req):
+        _,path,name=selected(req)
+        return web.FileResponse(path,headers={"Content-Disposition":f"attachment; filename={name}"})
+    transfer_lock=asyncio.Lock()
+    async def transfer(req):
+        j,path,name=selected(req)
+        if transfer_lock.locked():
+            raise web.HTTPTooManyRequests(headers={"Retry-After":"1"})
+        async with transfer_lock:
+            try:
+                offset=int(req.query.get("offset","0"))
+                limit=int(req.query.get("limit","12288"))
+                result=await asyncio.to_thread(transfer_part,j,path,name,offset,limit,
+                                               req.query.get("meta")=="1")
+            except ValueError:
+                raise web.HTTPBadRequest(text="Проверьте смещение и размер блока.")
+            except OSError:
+                raise web.HTTPGone(text="Выгрузка больше недоступна.")
+            if selected(req)!=(j,path,name) or req.query.get("sha256",result["sha256"])!=result["sha256"]:
+                raise web.HTTPConflict(text="Файл изменился.")
+            return web.json_response(result)
     async def status(req):
         expire()
         s=rec.stats
@@ -388,7 +463,7 @@ def panel(rec,peer="172.30.32.2",options=None):
         details=checkpoint[1] if checkpoint else {}
         sources=details.get("sources",[])
         missing=details.get("unavailable",{})
-        health=dict(cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,
+        health=dict(cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
             commit=rec.committed,events=rec.saved,error=rec.error,
             snapshot=checkpoint[0] if checkpoint else None,online=rec.online,
@@ -413,6 +488,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             bytes=(job.bytes+(getattr(job,"writing",0) if job.active and not job.approved else 0)) if job else 0,
             done=job.done if job else 0,total=job.total if job else 0,committing=bool(job and job.committing),
             files=job.files if job and job.download else [],
+            transfer="./transfer/"+job.ident if job and job.download else "",
             download="./download/"+job.ident if job and job.download else "",link=job.link if job else ""))
     async def index(req):
         body=Path(__file__).with_name("ui.html").read_text(encoding="utf8")
@@ -422,6 +498,20 @@ def panel(rec,peer="172.30.32.2",options=None):
     async def windows(req):
         return web.json_response(await asyncio.to_thread(marks))
     app.router.add_get("/marks",windows)
+    history_lock=asyncio.Lock()
+    async def paths(req):
+        target,via=req.query.get("target"),req.query.get("via")
+        if target and (target==via or len(target)>64 or len(via or "")>64):
+            raise web.HTTPBadRequest(text="Выберите два разных устройства.")
+        if history_lock.locked():
+            raise web.HTTPConflict(text="Чтение уже выполняется.")
+        async with history_lock:
+            try:
+                data=await asyncio.to_thread(history,store,target,via,int(req.query.get("hours",12)))
+            except (ValueError,TypeError):
+                raise web.HTTPBadRequest(text="Проверьте параметры запроса.")
+            return web.json_response(data)
+    app.router.add_get("/radio/paths",paths)
     async def shutdown(app):
         if job and job.active:
             job.stop.set()
@@ -434,4 +524,6 @@ def panel(rec,peer="172.30.32.2",options=None):
     app.router.add_post("/action",action)
     app.router.add_get("/download/{ident}",download)
     app.router.add_get("/download/{ident}/{name}",download)
+    app.router.add_get("/transfer/{ident}",transfer,allow_head=False)
+    app.router.add_get("/transfer/{ident}/{name}",transfer,allow_head=False)
     return app

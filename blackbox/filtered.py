@@ -3,9 +3,11 @@ import hashlib,hmac,re,secrets,math
 from functools import lru_cache
 if __package__:
     from .capture import SECRET,text
+    from .radio import clean_sample,integer
     from .vault import atomic
 else:
     from capture import SECRET,text
+    from radio import clean_sample,integer
     from vault import atomic
 
 SOURCES={"states","entities","devices","areas","integrations","core","zigbee","errors"}
@@ -65,6 +67,12 @@ class Filter:
         if word(a.get('device_class')):result['device_class']=a['device_class']
         return result
 
+    def network_ref(self,value):
+        if isinstance(value,str) and re.fullmatch(r"0[xX][0-9a-fA-F]{1,4}",value):
+            value=int(value,16)
+        addr=integer(value,0,65535)
+        return self.alias(str(addr) if addr is not None else value)
+
     def snapshot(self,src,row):
         if src=='states':return self.state(row)
         if not isinstance(row,dict):return {}
@@ -82,9 +90,21 @@ class Filter:
             if number(row.get(k)) or type(row.get(k)) is bool:out[k]=row[k]
         if iso(row.get('last_seen')):out['last_seen']=row['last_seen']
         if src=='zigbee':
+            if row.get('nwk') is not None:out['nwk']=self.network_ref(row['nwk'])
+            if type(row.get('active_coordinator')) is bool:
+                out['active_coordinator']=row['active_coordinator']
             for k in ('neighbors','routes'):
-                out[k]=[{f:self.alias(x[f]) for f in ('ieee','nwk','dst_nwk','next_hop','destination') if f in x} |
-                        ({'lqi':x['lqi']} if number(x.get('lqi')) else {}) for x in (row.get(k) or []) if isinstance(x,dict)]
+                out[k]=[]
+                for x in (row.get(k) or []):
+                    if not isinstance(x,dict):continue
+                    item={f:self.network_ref(x[f]) for f in ('nwk','dest_nwk','dst_nwk','next_hop','destination') if f in x}
+                    if 'ieee' in x:item['ieee']=self.alias(x['ieee'])
+                    lqi=integer(x.get('lqi'),0,255)
+                    if lqi is not None:item['lqi']=lqi
+                    status=x.get('route_status')
+                    if status in ('Active','Discovery_Underway','Discovery_Failed','Inactive','Validation_Underway'):
+                        item['route_status']=status
+                    out[k].append(item)
         return out
 
     def error(self,row):
@@ -94,6 +114,8 @@ class Filter:
         return out
 
     def event(self,kind,raw):
+        if kind=='zha_radio':
+            return kind,clean_sample(raw)
         if kind not in TYPES:kind='other'
         data=raw.get('data') or {}
         ctx=raw.get('context') or {}

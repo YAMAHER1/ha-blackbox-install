@@ -11,8 +11,10 @@ from aiohttp import ClientSession, web
 import zlib
 if __package__:
     from .capture import event,watch,WATCH
+    from .radio import Radio
 else:
     from capture import event,watch,WATCH
+    from radio import Radio
 MIB=1024**2
 TTL=72*3600
 URL="ws://supervisor/core/websocket"
@@ -226,6 +228,7 @@ class Recorder:
         self.error=""
         self.peak=0
         self.last_metrics=0
+        self.radio=Radio(self)
         self.emit("startup",dict(previous_commit=store.last))
     def emit(self,kind,body):
         try:
@@ -353,9 +356,11 @@ class Recorder:
                                     devices.pop(obj,None)
                             if kind=="state_changed":
                                 obj=data.get("entity_id")
+                                if self.radio.sensor and obj==self.radio.sensor:
+                                    self.radio.sensor_report({"entity_id":obj,"state":(data.get("new_state") or {}).get("state")})
                                 if isinstance(obj,str) and obj in devices:
                                     body["device"]=devices[obj]
-                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics"}:
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio"}:
                                 kind="ha:"+kind
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):
@@ -377,6 +382,8 @@ class Recorder:
                         self.emit("disconnected",dict(reason=type(exc).__name__))
                         delay = 1
                     self.online = False
+                    self.radio.entry = self.radio.previous = None
+                    self.radio.detected = None
                     await asyncio.sleep(delay)
                     delay = min(delay*2,60)
 
@@ -394,9 +401,11 @@ async def build():
         token = os.environ["SUPERVISOR_TOKEN"]
         writer = asyncio.create_task(rec.writer())
         monitor = asyncio.create_task(rec.monitor(token))
+        radio = asyncio.create_task(rec.radio.run(token))
         yield
+        radio.cancel()
         monitor.cancel()
-        await asyncio.gather(monitor,return_exceptions=True)
+        await asyncio.gather(monitor,radio,return_exceptions=True)
         rec.emit("shutdown",{})
         rec.stop = True
         await writer

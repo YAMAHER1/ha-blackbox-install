@@ -76,10 +76,11 @@ def assemble(path,store,mark,hours,job):
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.8.10",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.8.11",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
+            "zha_radio — измерения у координатора. Радиоэнергия не показывает источник и долю потерь. Сведения Wi-Fi требуют отдельного ввода.",
             "Телеметрия без изменения значения видна по last_reported в снимках, если HA её предоставляет.",
             "Ошибки и traceback доступны только при передаче через HA. События до 0.8.4 могут быть обезличены.",
             "Выполнение скриптов и автоматизаций видно только в пределах данных шины HA.",
