@@ -33,6 +33,8 @@ class Job:
         self.committing=False
         self.active=True
         self.download=self.link=None
+        self.files=[]
+        self.limit=0
         self.ident=secrets.token_hex(12)
     def check(self):
         if self.stop.is_set():
@@ -49,8 +51,13 @@ def panel(rec,peer="172.30.32.2",options=None):
         raise ValueError()
     job=task=None
     export.locked=lambda:bool(job and (job.active or job.ready))
+    def discard(j):
+        if j:
+            for file in folder.glob("bb4-"+j.ident+"*"):
+                if file.is_file():file.unlink(missing_ok=True)
     def clean():
-        for f in folder.glob("bb4-*.zip"):
+        for f in folder.glob("bb4-*"):
+            if not f.is_file() or f.suffix not in (".zip",".json",".md"):continue
             f.unlink(missing_ok=True)
         for f in folder.iterdir():
             if f.is_dir() and len(f.name)==24 and all(c in "0123456789abcdef" for c in f.name) and not f.is_symlink() and (f/"index.json").exists() and time.time()-f.stat().st_mtime>86400:
@@ -95,7 +102,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             j.check()
             meta=await asyncio.to_thread(assemble,path,store,mark,hours,j)
             if not meta["events"]:raise ValueError("Период не содержит записей")
-            j.bytes=path.stat().st_size
+            if not j.files:j.bytes=path.stat().st_size
             j.check()
             detail=f" · {meta['events']} записей"
             if not synced or meta["missing_start"] or meta["missing_end"] or meta["loss"] or meta["interruptions"]:
@@ -111,7 +118,7 @@ def panel(rec,peer="172.30.32.2",options=None):
                 j.phase="Проверьте пакет"+detail
                 j.ready=True
             else:
-                j.download=path
+                j.download=folder/j.files[2]["file"] if j.files else path
                 j.phase="Готово к скачиванию"+detail
         except Cancelled:
             j.phase="Отменено"
@@ -130,7 +137,8 @@ def panel(rec,peer="172.30.32.2",options=None):
         finally:
             j.active=False
             if not j.download and not j.ready:
-                path.unlink(missing_ok=True)
+                discard(j)
+                j.files=[]
 
     async def publish(j):
         try:
@@ -167,13 +175,13 @@ def panel(rec,peer="172.30.32.2",options=None):
                 with closing(sqlite3.connect(store.path,timeout=12)) as db,db:
                     db.execute("BEGIN IMMEDIATE")
                     if db.execute("SELECT 1 FROM windows").fetchone():raise ValueError()
-                    for table in ("events","baseline","versions","capture_times","anchors","counters"):
+                    for table in ("events","baseline","versions","capture_times","anchors","counters","size_samples"):
                         db.execute("DELETE FROM "+table)
             try:
                 await asyncio.to_thread(clear)
             except (ValueError,sqlite3.Error):
                 raise web.HTTPConflict(text="Очистка базы отменена. Проверьте свободное место и метки.")
-            if job and job.download:job.download.unlink(missing_ok=True)
+            if job and job.download:discard(job)
             job=None
             rec.checkpoint=None
             rec.emit("history_cleared",dict(at=cutoff))
@@ -214,6 +222,8 @@ def panel(rec,peer="172.30.32.2",options=None):
             try:
                 ts=float(form["mark"]) if form.get("mark") else None
                 hours=int(form.get("hours","1"))
+                limit=int(form.get("limit","50")) if cmd in ("local","audit") else 0
+                if limit not in (0,25,50,100,200):raise ValueError()
                 span=[float(form["start"]),float(form["end"])] if hours==0 and ts is None else None
             except (ValueError,KeyError):
                 raise web.HTTPBadRequest(text="Выберите период")
@@ -226,8 +236,9 @@ def panel(rec,peer="172.30.32.2",options=None):
                     raise web.HTTPBadRequest(text="Подтвердите предупреждение о конфиденциальности")
                 if cmd=="github" and (export.busy or not export.saved()):
                     raise web.HTTPConflict(text="GitHub не настроен")
-                if job and job.download:job.download.unlink(missing_ok=True)
+                if job and job.download:discard(job)
                 job=Job(cmd,span,export.repo)
+                job.limit=limit
                 task=asyncio.create_task(generate(job,cmd,ts,hours))
             else:raise web.HTTPBadRequest(text="Проверьте параметры")
         if req.headers.get("Accept")=="application/json":
@@ -236,6 +247,10 @@ def panel(rec,peer="172.30.32.2",options=None):
     async def download(req):
         if not job or not job.download or job.ident!=req.match_info["ident"]:
             raise web.HTTPNotFound()
+        name=req.match_info.get("name")
+        if name:
+            if not any(item["file"]==name for item in job.files):raise web.HTTPNotFound()
+            return web.FileResponse(folder/name,headers={"Content-Disposition":f"attachment; filename={name}"})
         return web.FileResponse(job.download,headers={"Content-Disposition":f"attachment; filename=blackbox-{job.mode}-{job.ident}.zip"})
     async def status(req):
         s=rec.stats
@@ -251,7 +266,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             modules=details.get("modules",[]),unlocked=bool(opts.get("settings_unlocked")),github=bool(opts.get("github_enabled")),
             config=Path("/config/configuration.yaml").is_file() and "yaml" in sources,
             sources=len(sources),states="states" in sources,missing=sorted(missing),
-            percent=s.get("percent",0),daily=s.get("daily",0))
+            percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
         return web.json_response(dict(health=health,status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
             depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=s.get("lost",0)+max(0,rec.lost-rec.reported),evicted=s.get("evicted",0),
@@ -261,6 +276,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             digest=job.digest if job and job.ready else "",repo=export.repo,saved=bool(export.saved()),
             bytes=job.bytes if job else 0,
             done=job.done if job else 0,total=job.total if job else 0,committing=bool(job and job.committing),
+            files=job.files if job and job.download else [],
             download="./download/"+job.ident if job and job.download else "",link=job.link if job else ""))
     async def index(req):
         body=Path(__file__).with_name("ui.html").read_text(encoding="utf8")
@@ -280,4 +296,5 @@ def panel(rec,peer="172.30.32.2",options=None):
     app.router.add_get("/status",status)
     app.router.add_post("/action",action)
     app.router.add_get("/download/{ident}",download)
+    app.router.add_get("/download/{ident}/{name}",download)
     return app

@@ -88,6 +88,9 @@ class Store:
         page = self.db.execute("PRAGMA page_size").fetchone()[0]
         self.db.execute(f"PRAGMA max_page_count={(self.cap-16*MIB)//page}")
         self.next_clean = 0
+        self.storage = {}
+        self.next_sample = self.next_stats = 0
+        self.db.execute("CREATE TABLE IF NOT EXISTS size_samples(ts INTEGER PRIMARY KEY, used INTEGER)")
         self.page = page
         self.evicted = 0
 
@@ -135,6 +138,8 @@ class Store:
                     (SELECT max(id) FROM versions WHERE observed<? GROUP BY source)
                     AND id NOT IN (SELECT max(v.id) FROM versions v JOIN windows w ON v.observed<=w.start GROUP BY v.source,w.mark)
                     AND NOT EXISTS (SELECT 1 FROM windows w WHERE observed BETWEEN w.start AND w.finish)""",(now-TTL,now-TTL))
+                if n:
+                    db.execute("INSERT INTO counters VALUES('expired',?) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",(n,))
                 self.next_clean=now+(1 if n==10000 else 30)
             if batch and self.path.stat().st_size>=self.cap-24*MIB:
                 used=(db.execute("PRAGMA page_count").fetchone()[0]-db.execute("PRAGMA freelist_count").fetchone()[0])*self.page
@@ -150,18 +155,59 @@ class Store:
             db.executemany("INSERT INTO events(received,boot,kind,body) VALUES(?,?,?,?)",
                            [(ts,self.boot,k,json.dumps(b,separators=(',',':'))) for ts,k,b in batch])
         self.evicted += removed
+        if now>=self.next_stats:
+            try:
+                self.measure(now,walbytes)
+            except (sqlite3.Error,OSError):
+                # The event batch has committed. A metrics failure is not event loss.
+                self.storage={}
+                self.next_stats=now+60
         self.last_ms=round((time.monotonic()-tick)*1000,2)
         size=self.path.stat().st_size
         used=size+walbytes+self.path.with_name(self.path.name+"-shm").stat().st_size
         elapsed=time.monotonic()-self.started
         growth=max(0,size-self.start_bytes)/MIB*86400/elapsed if elapsed>=300 else 0
         pct=round(100*used/self.cap,1)
-        return dict(mib=round(used/MIB,2), free=free//MIB, wal=round(walbytes/MIB,2),
+        return dict(storage=self.storage,mib=round(used/MIB,2), free=free//MIB, wal=round(walbytes/MIB,2),
                     percent=pct,warning=max((v for v in (70,85,95) if pct>=v),default=0),
                     daily=round(growth,1),hours_left=round(max(0,self.cap-used)/MIB*24/growth,1) if growth else None,
                     write_ms=self.last_ms,evicted=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='evicted'").fetchone()[0],
                     lost=db.execute("SELECT coalesce(sum(n),0) FROM counters WHERE name='lost'").fetchone()[0],
                     oldest=db.execute("SELECT min(received) FROM events WHERE received>=?",(now-TTL,)).fetchone()[0])
+
+
+    def measure(self, now, wal):
+        db=self.db
+        def scalar(sql,*args):
+            return db.execute(sql,args).fetchone()[0]
+        used=(scalar("PRAGMA page_count")-scalar("PRAGMA freelist_count"))*self.page
+        if now>=self.next_sample:
+            with db:
+                db.execute("INSERT OR REPLACE INTO size_samples VALUES(?,?)",(int(now),used))
+                db.execute("DELETE FROM size_samples WHERE ts<?",(now-87000,))
+            self.next_sample=now+300
+        def change(span):
+            row=db.execute("SELECT used FROM size_samples WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
+                           (now-span-600,now-span)).fetchone()
+            return round((used-row[0])/MIB,2) if row else None
+        windows=db.execute("SELECT start,finish FROM windows ORDER BY start").fetchall()
+        protected=0
+        boundary=None
+        for start,end in windows:
+            if boundary is not None and end<=boundary:continue
+            if boundary is not None and start<=boundary:
+                protected+=scalar("SELECT count(*) FROM events INDEXED BY bytime WHERE received>? AND received<=?",boundary,end)
+            else:
+                protected+=scalar("SELECT count(*) FROM events INDEXED BY bytime WHERE received BETWEEN ? AND ?",start,end)
+            boundary=end
+        expired=scalar("""SELECT count(*) FROM events INDEXED BY bytime WHERE received<?
+            AND NOT EXISTS (SELECT 1 FROM windows WHERE events.received BETWEEN start AND finish)""",now-TTL)
+        self.storage=dict(db=round(self.path.stat().st_size/MIB,2),used=round(used/MIB,2),
+            wal=round(wal/MIB,2),hour=change(3600),day=change(86400),
+            events=scalar("SELECT count(*) FROM events INDEXED BY bytime WHERE received>=?",now-3600),
+            protected=protected,windows=len(windows),expired=expired,
+            removed=scalar("SELECT coalesce(sum(n),0) FROM counters WHERE name='expired'"))
+        self.next_stats=now+60
 
 
 class Recorder:

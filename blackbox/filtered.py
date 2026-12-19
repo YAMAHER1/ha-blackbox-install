@@ -115,7 +115,7 @@ class Filter:
         if ids:out['entity_id']=[self.entity(i) for i in ids] if isinstance(ids,list) else self.entity(ids)
         if kind in ('meter_poll_started','meter_poll_returned') and data.get('phase') in ('L1','L2','L3'):
             out['phase']=data['phase']
-            for k in ('current_reported','voltage_reported','power_reported'):
+            for k in ('current_reported','voltage_reported','power_reported','current_rx','voltage_rx','power_rx'):
                 out[k]=data.get(k) if number(data.get(k)) else None
         if kind=='zha_event':
             out.update(device_id=self.alias(data.get('device_id')),ieee=self.alias(data.get('device_ieee')),command=word(data.get('command')))

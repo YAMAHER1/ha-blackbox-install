@@ -25,10 +25,11 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 #modules small{margin-top:7px}.audit{border-left:4px solid var(--accent)}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.7</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.8</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
+<section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
 <section id="check">
 <div class="row"><h2>Проверка системы</h2><span class="tag" id="verdict">Запускаемся…</span></div>
 <p id="summary">Проверяем подключение к Home Assistant и запись данных.</p>
@@ -44,6 +45,9 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <div id="modules"></div></details></section>
 <section><div class="row"><h2>Период выгрузки</h2><small id="zone"></small></div>
 <select id="period" aria-label="Период"><option value="1">Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
+<label>Размер каждого локального ZIP
+<select id="limit"><option value="25">25 МБ</option><option value="50" selected>50 МБ</option><option value="100">100 МБ</option><option value="200">200 МБ</option><option value="0">Один ZIP без ограничения</option></select></label>
+<small>Для скачивания и аудита. Каждая часть открывается отдельно. На отправку в GitHub не влияет.</small>
 <div id="custom" class="grid" hidden><label>С<input type="datetime-local" id="start"></label><label>По<input type="datetime-local" id="end"></label></div>
 <small id="bounds"></small></section>
 <div class="grid">
@@ -58,7 +62,7 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
 <div class="row"><button id="send" class="primary" hidden>Подтвердить отправку</button><button id="cancel" hidden>Отменить</button>
 <a class="btn" id="download" download hidden>Скачать ZIP</a><a class="btn" id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть индекс GitHub</a><button id="copy" hidden>Копировать ссылку</button><button id="retry" hidden>Подготовить заново</button></div>
-<small id="hint"></small></section>
+<div id="volumes"></div><small id="hint"></small></section>
 <section><div class="row"><h2>Происшествия</h2><button id="mark">Зафиксировать происшествие</button></div>
 <p>Защищаются 15 минут до нажатия и 15 минут после. Снятие защиты возвращает записи под обычную ротацию.</p><div id="marks"></div></section>
 <section><details><summary>Доступ и локальная история</summary>
@@ -114,10 +118,30 @@ function prepare(mode){
 $('period').onchange=$('start').oninput=$('end').oninput=bounds;
 $('mark').onclick=()=>request('mark');$('local').onclick=()=>prepare('local');$('github').onclick=()=>prepare('github');
 $('ack').onchange=()=>{$('accept').disabled=!$('ack').checked};$('back').onclick=()=>$('privacy').close();
-$('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request(localMode,{...choice(),confirm:localMode})}};
+$('accept').onclick=()=>{if($('ack').checked){$('privacy').close();request(localMode,{...choice(),limit:$('limit').value,confirm:localMode})}};
 $('cancel').onclick=()=>request('cancel',{ident:state.ident});
 $('retry').onclick=()=>prepare(state.mode);
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(state.link);txt('hint','Ссылка скопирована')}catch{prompt('Скопируйте ссылку',state.link)}};
+let volumeKey;
+function volumes(v){
+ const items=v.files||[],key=v.ident+':'+items.length;
+ if(key===volumeKey)return;
+ volumeKey=key;
+ const root=$('volumes');root.replaceChildren();
+ for(const x of items){
+  const row=document.createElement('div'),a=document.createElement('a'),info=document.createElement('small');
+  row.className='row';a.className='btn';a.download=x.file;a.href=v.download+'/'+encodeURIComponent(x.file);
+  a.textContent=x.number?'ZIP '+x.number+' / '+(items.length-2)+' · '+(x.bytes/1e6).toFixed(2)+' МБ':x.file.endsWith('.md')?'Обзор · START.md':'Скачать MANIFEST.json';
+  info.textContent=x.number?range(x.start,x.end)+' · '+x.events+' событий'+(x.loss||x.interruptions||x.missing_start||x.missing_end||x.initial_snapshot==null?' · проверить полноту':''):'';
+  row.append(a,info);root.append(row)
+ }
+}
+function storage(h){
+ const s=h.storage;if(!s||s.used==null){txt('storage','Ожидаем показатели SQLite');txt('retention','');return}
+ const delta=x=>x==null?'идёт замер':(x>0?'+':'')+x+' МиБ';
+ txt('storage','SQLite '+s.db+' МиБ · занято страницами '+s.used+' МиБ · WAL '+s.wal+' МиБ. Изменение занятых страниц за час '+delta(s.hour)+', за сутки '+delta(s.day)+'.');
+ txt('retention','За последний час '+s.events+' событий. Удалено по сроку '+s.removed+' с версии 0.8.8. Просрочено вне защиты '+s.expired+'. Защищённых окон '+s.windows+', событий в них '+s.protected+'.');
+}
 async function get(path){let r=await fetch('./'+path,{cache:'no-store'});if(!r.ok)throw Error();return r.json()}
 function list(rows){
  let sig=JSON.stringify(rows)+rows.map(x=>Math.max(0,Math.ceil((x[2]-now())/60))).join(',');
@@ -192,10 +216,10 @@ async function refresh(force=false){
   show('review',v.ready);show('send',v.ready);txt('destination','Получатель · '+v.repo);
   $('send').onclick=()=>request('publish',{ident:v.ident,repo:v.repo,confirm:v.digest});
   show('cancel',(v.active||v.ready)&&!v.committing);
-  txt('download',v.mode==='audit'?'Скачать аудит · ZIP':'Скачать ZIP');show('download',v.download);if(v.download)$('download').href=v.download;
+  txt('download',v.mode==='audit'?'Скачать аудит · ZIP':'Скачать ZIP');volumes(v);storage(v.health);show('download',v.download&&!v.files?.length);if(v.download)$('download').href=v.download;
   show('link',v.link);show('copy',v.link);if(v.link)$('link').href=v.link;
   show('retry',v.ident&&!v.active&&!v.ready&&!v.link&&!v.download);
-  if(!v.link)txt('hint',v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
+  if(!v.link)txt('hint',v.files?.length?'Скачайте обзор, манифест и нужные части до следующей сборки или перезапуска.':v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до следующей сборки или перезапуска приложения.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
   if(v.link&&$('hint').textContent!=='Ссылка скопирована')txt('hint','Пакет опубликован в приватном репозитории.');
  }catch{if(rev===revision){online=false;txt('status','Нет связи с приложением');show('send',false)}}
  bounds()

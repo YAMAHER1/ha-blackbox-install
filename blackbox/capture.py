@@ -17,6 +17,7 @@ def text(s):
     s=PEM.sub(HIDDEN,s)
     s=TOKEN.sub(HIDDEN,s)
     s=URL.sub(lambda m:(m[1] or m[2])+HIDDEN,s)
+    if ":" not in s and "=" not in s:return s
     return INLINE.sub(lambda m:m[1]+HIDDEN,s)
 
 def scrub(v,depth=0):
