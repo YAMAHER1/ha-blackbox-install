@@ -31,7 +31,7 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 #phase{overflow-wrap:anywhere}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.9</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.10</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Пассивная запись</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
@@ -50,7 +50,7 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <p id="observed"></p><p>«Доступно» означает, что получены данные указанного источника. «Частично» показывает, каких сведений не хватает. Новые устройства появятся после сверки с HA.</p>
 <div id="modules"></div></details></section>
 <section><div class="row"><h2>Период выгрузки</h2><small id="zone"></small></div>
-<select id="period" aria-label="Период"><option value="1">Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
+<select id="period" aria-label="Период"><option value="t5">Последние 5 минут</option><option value="t10">Последние 10 минут</option><option value="t15">Последние 15 минут</option><option value="t30">Последние 30 минут</option><option value="1" selected>Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
 <label>Размер каждого локального ZIP
 <select id="limit"><option value="25">25 МБ</option><option value="50" selected>50 МБ</option><option value="100">100 МБ</option><option value="200">200 МБ</option><option value="0">Один ZIP без ограничения</option></select></label>
 <small>Для скачивания и аудита. Каждая часть открывается отдельно. На отправку в GitHub не влияет.</small>
@@ -87,6 +87,7 @@ let state={},marks=[],pending=false,revision=0,lastMarks='',online=false;
 function error(t){txt('err',t);show('err',!!t)}
 function choice(){
  const p=$('period').value;
+ if(p.startsWith('t'))return {minutes:Number(p.slice(1))};
  if(p.startsWith('m'))return {mark:p.slice(1)};
  if(p!=='0')return {hours:p};
  return {hours:0,start:Date.parse($('start').value)/1000,end:Date.parse($('end').value)/1000}
@@ -94,7 +95,8 @@ function choice(){
 function bounds(){
  const c=choice(),m=marks.find(x=>String(x[0])===c.mark);
  show('custom',c.hours===0);
- const a=m?m[1]:c.hours===0?c.start:now()-c.hours*3600,b=m?m[2]:c.hours===0?c.end:now();
+ const b=m?m[2]:c.hours===0?c.end:now();
+ const a=m?m[1]:c.hours===0?c.start:b-(c.minutes?c.minutes*60:c.hours*3600);
  const ok=a>0&&a<b&&b<=now()+1&&b-a<=259200;
  txt('bounds',ok?range(a,b)+(a<now()-parseFloat(state.depth)*3600-30?' · начало может быть недоступно':''):'Проверьте даты. Максимум 72 часа, без будущих дат.');
  const busy=pending||state.active||state.ready;
@@ -147,14 +149,14 @@ function storage(h){
  const s=h.storage;if(!s||s.used==null){txt('storage','Ожидаем показатели SQLite');txt('retention','');return}
  const delta=x=>x==null?'идёт замер':(x>0?'+':'')+x+' МиБ';
  txt('storage','SQLite '+s.db+' МиБ · занято страницами '+s.used+' МиБ · WAL '+s.wal+' МиБ. Изменение занятых страниц за час '+delta(s.hour)+', за сутки '+delta(s.day)+'.');
- txt('retention','За последний час '+s.events+' событий. Удалено по сроку '+s.removed+' с версии 0.8.9. Просрочено вне защиты '+s.expired+'. Защищённых окон '+s.windows+', событий в них '+s.protected+'.');
+ txt('retention','За последний час '+s.events+' событий. Удалено по сроку '+s.removed+' с версии 0.8.8. Просрочено вне защиты '+s.expired+'. Защищённых окон '+s.windows+', событий в них '+s.protected+'.');
 }
 async function get(path){let r=await fetch('./'+path,{cache:'no-store'});if(!r.ok)throw Error();return r.json()}
 function list(rows){
  let sig=JSON.stringify(rows)+rows.map(x=>Math.max(0,Math.ceil((x[2]-now())/60))).join(',');
  if(sig===lastMarks)return;
  marks=rows;lastMarks=sig;const select=$('period'),old=select.value;
- while(select.options.length>5)select.remove(5);
+ for(const option of Array.from(select.options))if(option.value.startsWith('m'))option.remove();
  const root=$('marks');root.replaceChildren();if(!rows.length)txt('marks','Пока нет меток');
  for(const [ts,a,b] of rows){
   const row=document.createElement('div'),label=document.createElement('small');row.className='row';row.append(label);

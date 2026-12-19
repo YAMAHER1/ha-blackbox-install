@@ -342,6 +342,10 @@ def panel(rec,peer="172.30.32.2",options=None):
             try:
                 ts=float(form["mark"]) if form.get("mark") else None
                 hours=int(form.get("hours","1"))
+                minutes=int(form["minutes"]) if "minutes" in form else None
+                if minutes is not None and (minutes not in (5,10,15,30) or any(
+                        field in form for field in ("hours","mark","start","end"))):
+                    raise ValueError()
                 limit=int(form.get("limit","50")) if cmd in ("local","audit") else 0
                 if limit not in (0,25,50,100,200):raise ValueError()
                 span=[float(form["start"]),float(form["end"])] if hours==0 and ts is None else None
@@ -357,6 +361,9 @@ def panel(rec,peer="172.30.32.2",options=None):
                 if cmd=="github" and (export.busy or not export.saved()):
                     raise web.HTTPConflict(text="GitHub не настроен")
                 if job and job.download:discard(job)
+                if minutes is not None:
+                    end=time.time()
+                    span=[end-minutes*60,end]
                 job=Job(cmd,span,export.repo,rec)
                 job.limit=limit
                 task=asyncio.create_task(generate(job,cmd,ts,hours))
