@@ -4,10 +4,12 @@ from functools import lru_cache
 if __package__:
     from .capture import SECRET,text
     from .radio import clean_sample,integer
+    from .z2m import clean as bridge_sample
     from .vault import atomic
 else:
     from capture import SECRET,text
     from radio import clean_sample,integer
+    from z2m import clean as bridge_sample
     from vault import atomic
 
 SOURCES={"states","entities","devices","areas","integrations","core","zigbee","errors"}
@@ -114,6 +116,8 @@ class Filter:
         return out
 
     def event(self,kind,raw):
+        if kind=='z2m_bridge':
+            return kind,bridge_sample(raw)
         if kind=='zha_radio':
             return kind,clean_sample(raw)
         if kind not in TYPES:kind='other'

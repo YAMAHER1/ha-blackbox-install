@@ -30,6 +30,41 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 #result progress{accent-color:var(--accent);height:12px}
 #phase{overflow-wrap:anywhere}
 #rf details[open]{display:grid;gap:12px}#rf summary{font-weight:600}
+#rf,#rf details[open],#rfRouteControls{grid-template-columns:minmax(0,1fr)}
+#rf details,#rf details>*,#rf label,#rf .rfFields,#rf .row,#rfRouteControls{min-width:0;max-width:100%}
+#rf .rfFields{grid-template-columns:repeat(3,minmax(0,1fr))}
+#rfRouteControls{display:grid;gap:10px}#rf select{white-space:nowrap;text-overflow:ellipsis}
+#rf .rfTable{max-width:100%;width:100%;overscroll-behavior:contain}
+#zBase{width:100%;margin-top:5px}
+#net{--edge:#758f9a;--past:#975700;--priorbg:#fff5e3;--possible:#774ca3;--mapbg:#f4f9fa}
+@media(prefers-color-scheme:dark){#net{--past:#ffca7e;--priorbg:#352f27;--possible:#d5b5fc;--mapbg:#0b1d27}}
+#net .netTabs{display:flex;gap:6px;flex-wrap:wrap}
+#net .netTabs button{flex:1;padding:6px;font-size:13px;font-weight:600}
+#net button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);background:var(--soft)}
+#net small,#net p{font-size:13px}#netCaption{font-weight:600}
+#netView{border-radius:14px;max-height:472px;overflow:auto;overscroll-behavior:contain;position:relative;
+background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(--mapbg);border:1px solid var(--line)}
+#netView svg{display:block;width:100%;min-width:300px}#netView g[role=button]{cursor:pointer}
+#netView g[role=button]:focus rect,#netView g[role=button]:hover rect{stroke:var(--accent);stroke-width:2}
+.netLeg{display:flex;flex-wrap:wrap;gap:5px 13px;font-size:12px;color:var(--dim)}
+.netLeg span:before{content:"";display:inline-block;width:17px;margin:0 6px 3px 0;border-top:2px solid var(--accent)}
+.netLeg span:nth-child(2):before{border-top:2px dashed var(--past)}
+.netLeg span:nth-child(3):before{border-top:2px dotted var(--edge)}
+#netSteps{background:var(--mapbg);padding:11px 14px;border:1px solid var(--line);border-radius:12px}
+.netNode{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere}
+.netNode i{font-style:normal;display:grid;place-items:center;flex-shrink:0;width:36px;height:36px;border-radius:11px;border:1px solid var(--line);color:var(--accent);background:var(--soft)}
+.netNode b{font-size:15px}.netHop{font-size:13px;margin:4px 0 4px 17px;border-left:2px solid var(--accent);padding:5px 0 5px 25px;color:var(--accent)}
+#netBody,#netPast,#netSuggest{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}#netBody>*{min-width:0}
+#netPast button,#netSuggest button{display:block;text-align:left;width:100%;font-size:13px;overflow-wrap:anywhere}
+#netPast button{color:var(--past);background:var(--priorbg)}#netSuggest button{color:var(--possible)}
+#netEnergy{padding:10px 12px;border-radius:10px;background:var(--soft);color:var(--accent)}
+#netEnergy meter{display:block;width:100%;margin:5px 0}
+#scanConsent{max-height:90dvh;overflow:auto}#scanConsent h2{color:#aa4300}
+#scanConsent label{display:flex;align-items:flex-start;gap:8px}#scanConsent input{flex-shrink:0}
+#scanConsent strong,#scanConsent b{overflow-wrap:anywhere}#scanConsent p{font-size:15px}
+#netRequest{border-color:var(--past);color:var(--past)}
+#scanGo{color:white;background:#973d12}#scanCancel:focus{outline:3px solid var(--accent)}
+@media(prefers-color-scheme:dark){#scanConsent h2{color:#ffca7e}}
 #rfPlot{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px}
 #rfPlot div{display:grid;gap:3px;text-align:center;border-radius:6px;padding:3px;background:var(--soft);font-size:12px}
 #rfPlot b{font-variant-numeric:tabular-nums}#rfPlot i{align-self:end;height:48px;border-radius:4px;display:block;background:linear-gradient(to top,var(--accent) var(--level),transparent var(--level))}
@@ -40,31 +75,69 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 @media(max-width:720px){#rfPlot{grid-template-columns:repeat(8,minmax(0,1fr))}#rf .rfFields{grid-template-columns:1fr}}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.13</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.14</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
 <section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
 <section id="rf">
-<div class="row"><h2>Радиоэфир Zigbee</h2><span class="tag" id="rfBadge">Ожидание ZHA</span></div>
+<div class="row"><h2>Радиоэфир Zigbee</h2><span class="tag" id="rfBadge">Проверяем источник</span></div>
 <p id="rfInfo"></p><div id="rfPlot" hidden></div>
 <small id="rfDetails"></small><small id="rfCounts"></small>
-<details id="rfOptions"><summary>Замеры и канал Wi-Fi</summary>
+<button id="rfStop" hidden>Отключить расписание ZHA</button>
+<div id="zSummary" hidden>
+<div class="row"><b>Zigbee2MQTT</b><span id="zState" class="tag"></span></div>
+<p id="zChannel"></p><small id="zDevices"></small><small id="zTime"></small><small id="zLimit"></small>
+<p id="zQuality"></p><small id="zQualityNote"></small>
+</div>
+<details id="zOptions"><summary id="zTitle">Подключить Zigbee2MQTT</summary>
+<label>Базовая тема MQTT<input id="zBase" type="text" value="zigbee2mqtt" maxlength="128" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+<small>Обычно zigbee2mqtt. Укажите значение mqtt.base_topic без /bridge. Пароль не нужен. Требуется интеграция MQTT в Home Assistant с доступом к тому же брокеру.</small>
+<small>Чтение bridge/state, bridge/info, bridge/health и bridge/response/networkmap. Сохраняются состояние, канал, время и сводные счётчики. Имена и связи из карт хранятся в памяти до перезапуска или отключения. Активный запрос карты требует отдельного подтверждения при каждом запуске.</small>
+<div class="row"><button id="zConnect" class="primary">Включить чтение</button><button id="zDisconnect" hidden>Отключить</button></div>
+</details>
+<details id="rfOptions" hidden><summary id="rfTitle">Замеры ZHA и канал Wi-Fi</summary>
 <div class="rfFields">
 <label>Канал Wi-Fi 2,4 ГГц<select id="rfCh"><option value="0">Неизвестен</option></select></label>
 <label>Ширина Wi-Fi<select id="rfWidth"><option value="unknown">Неизвестна</option><option value="20">20 МГц</option><option value="40">40 МГц · сторона неизвестна</option><option value="40+">40 МГц · дополнительный выше</option><option value="40-">40 МГц · дополнительный ниже</option></select></label>
-<label>Период опроса<select id="rfPeriod"><option value="0">Только вручную</option><option value="15">15 минут</option><option value="30">30 минут</option><option value="60">1 час</option><option value="120">2 часа</option></select></label>
+<label id="rfPeriodLabel">Период опроса<select id="rfPeriod"><option value="0">Только вручную</option><option value="15">15 минут</option><option value="30">30 минут</option><option value="60">1 час</option><option value="120">2 часа</option></select></label>
 </div>
 <small id="rfSource"></small>
-<p>Активный замер на несколько секунд занимает координатор и может задержать доставку команд. Частоты сети не меняются. Запускайте измерения, когда такая задержка допустима.</p>
+<p id="rfWarning">Активный замер на несколько секунд занимает координатор и может задержать доставку команд. Частоты сети не меняются. Запускайте измерения, когда такая задержка допустима.</p>
 <div class="row"><button id="rfSave">Сохранить параметры</button><button id="rfScan" class="primary">Измерить сейчас</button></div>
 </details>
-<details id="rfRoutes"><summary>История связи через ретранслятор</summary>
+<details id="net"><summary>Карта сети и альтернативные пути</summary>
 <div class="rfFields">
+<label>Источник<select id="netSource"><option value="zha">ZHA</option><option value="z2m">Zigbee2MQTT</option></select></label>
+<label>Направление<select id="netDir"><option value="0">От координатора</option><option value="1">К координатору</option></select></label>
+<label>История<select id="netHours"><option value="1">1 час</option><option value="3">3 часа</option><option value="12" selected>12 часов</option><option value="24">24 часа</option><option value="72">72 часа</option></select></label>
+</div>
+<div class="row"><button id="netRefresh">Прочитать снимок</button><small id="netTime"></small></div>
+<div id="netActive" hidden>
+<button id="netRequest" disabled>Запросить карту у Zigbee2MQTT</button>
+<small id="netScanStatus" role="status"></small>
+</div>
+<p id="netNotice" role="status"></p>
+<div id="netEnergy" hidden></div>
+<div id="netBody" hidden>
+<label>Устройство<select id="netDevice"></select></label>
+<div class="netTabs"><button id="netGraph">Карта</button><button id="netChain">По шагам</button><button id="netAll">Вся сеть</button></div>
+<div id="netCaption"></div>
+<div id="netView"></div><div id="netSteps" hidden></div>
+<div class="netLeg" id="netLegend"><span>По таблицам</span><span>Ранее</span><span>Соседство</span></div>
+<small id="netExplanation"></small>
+<div id="netPast"></div>
+<details id="netAlternatives"><summary id="netAltTitle">Возможные пути</summary>
+<small>До трёх коротких цепочек по таблицам соседей. Неизвестно, передавались ли по ним пакеты.</small><div id="netSuggest"></div></details>
+<small id="netLimits"></small>
+</div>
+</details>
+<details id="rfRoutes"><summary>Проверить пару вручную · история ZHA</summary>
+<div id="rfRouteControls" hidden><div class="rfFields">
 <label>Устройство<select id="rfTarget"></select></label><label>Ретранслятор<select id="rfVia"></select></label>
 <label>Период<select id="rfHours"><option value="1">1 час</option><option value="3">3 часа</option><option value="12" selected>12 часов</option><option value="24">24 часа</option><option value="72">72 часа</option></select></label>
 </div>
-<button id="rfRead">Проверить историю</button>
+<button id="rfRead">Проверить историю</button></div>
 <small>Таблицы из кеша ZHA. Момент чтения может отличаться от времени обновления таблицы. LQI показан на стороне приёмника. Прочерк означает отсутствие данных.</small>
 <p id="rfRouteSummary"></p><div class="rfTable" id="rfTable"></div></details>
 </section>
@@ -110,6 +183,14 @@ input[type=checkbox]{min-height:0;width:18px;height:18px;vertical-align:middle;a
 <button id="clear">Очистить локальную историю</button></div></details></section>
 </main>
 <dialog id="privacy"><h2 id="privacyTitle">Конфиденциальные данные</h2><p>ZIP содержит сведения о доме, технические адреса, настройки и журналы. Фильтр может пропустить секреты в свободном тексте. Проверьте содержимое перед передачей другому человеку или сервису ИИ.</p><label><input id="ack" type="checkbox"> Понимаю риск передачи архива</label><div class="row"><button id="back">Отмена</button><button class="primary" id="accept" disabled>Подготовить ZIP</button></div></dialog>
+<dialog id="scanConsent" aria-labelledby="scanHeading">
+<h2 id="scanHeading">Возможны перебои Zigbee до двух минут</h2>
+<p>Запрос карты с маршрутами запустит опрос устройств в сети <strong id="scanBase"></strong>. Обычно он занимает от 10 секунд до 2 минут.</p>
+<p><b>Команды реле и отопления могут задержаться или не дойти.</b> Датчики могут временно перестать передавать показания. Оповещения и автоматизации могут сработать с опозданием.</p>
+<p>Если сейчас важна работа отопления, защиты или сигнализации, отмените запрос. Закрытие панели не остановит опрос. Автоповтора нет. Повторный запуск через 5 минут.</p>
+<label><input id="scanAck" type="checkbox">Я понимаю риск и подтверждаю, что сейчас безопасно запустить один опрос.</label>
+<div class="row"><button id="scanCancel" autofocus>Отмена</button><button id="scanGo" disabled>Запросить карту</button></div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id), txt=(id,t)=>$(id).textContent=t,show=(id,b)=>$(id).hidden=!b;
 const now=()=>Date.now()/1000,fmt=t=>new Date(t*1000).toLocaleString('ru-RU'),range=(a,b)=>fmt(a)+' — '+fmt(b);
@@ -143,7 +224,8 @@ async function request(action,data={}){
  try{
   const r=await fetch('./action',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({action,token:'@TOKEN@',...data})});
   if(!r.ok)throw Error((await r.text()).slice(0,160));
-  await r.json();lastMarks='';
+  const result=await r.json();lastMarks='';
+  if(action==='z2m_prepare')return result;
  }catch(e){error(e.message||'Нет ответа. Обновите страницу.')}
  finally{pending=false;await refresh(true)}
  if(['local','audit','github','publish'].includes(action))$('result').scrollIntoView({block:'nearest'});
@@ -236,28 +318,94 @@ function renderModules(h){
 for(let n=1;n<=13;n++)$('rfCh').add(new Option(String(n),String(n)));
 let rfCurrent='',rfForm='',rfDirty=false;
 for(const el of ['rfCh','rfWidth','rfPeriod'])$(el).onchange=()=>{rfDirty=true};
-function radioStatus(r){
+let savedBase=null;
+function bridgeStatus(b){
+ if(!b)return;
+ if(savedBase!==b.base){savedBase=b.base;$('zBase').value=b.base||'zigbee2mqtt'}
+ const enabled=!!b.base, {info,health,state:link}=b.latest||{};
+ show('zSummary',enabled);show('zDisconnect',enabled);
+ $('zConnect').disabled=$('zDisconnect').disabled=pending;
+ txt('zTitle',enabled?'Настройки Zigbee2MQTT':'Подключить Zigbee2MQTT');
+ txt('zConnect',enabled?'Подключить заново':'Включить чтение');
+ if(!enabled)return;
+ const labels={connecting:'Подключение…',no_mqtt:'MQTT недоступен в HA',denied:'HA отклонил подписку',reconnecting:'Повтор подключения'};
+ const advice={no_mqtt:'Проверьте, загружена ли интеграция MQTT в Home Assistant.',denied:'HA не разрешил чтение MQTT. Проверьте права приложения.',reconnecting:'Нет связи с API Home Assistant. Последние данные скрыты.'};
+ const reported=link?.state==='online'?'В сети':'Вне сети';
+ txt('zState',labels[b.state]||(link?reported+(link.retained?' · кеш':''):'Нет статуса моста'));
+ const overlap={primary:'Пересечение с основной полосой Wi-Fi',secondary:'Пересечение с дополнительной полосой Wi-Fi',possible:'Возможно пересечение с Wi-Fi',outside:'По указанным каналам пересечения нет'};
+ let text=info?'Канал '+info.channel+' · '+(2405+5*(info.channel-11))+' МГц'+(info.retained?' · из кеша':''):'Канал пока неизвестен';
+ if(info&&overlap[b.overlap])text+=' · '+overlap[b.overlap]+'. Это оценка по частотам.';
+ if(!info&&!health&&!link)text=advice[b.state]||(b.state==='listening'?'Подписка открыта. Если данных нет, проверьте базовую тему и брокер.':'Ожидаем ответы Home Assistant.');
+ txt('zChannel',text);
+ txt('zDevices',health?'Устройств в отчёте — '+health.devices+' · сообщений — '+(health.messages??'—')+' · выходов из сети — '+(health.leave_count??'—')+' · смен адреса — '+(health.network_address_changes??'—'):(info||link?'Ждём отчёт bridge/health. По умолчанию он приходит каждые 10 минут.':''));
+ const times=[];
+ if(link)times.push('Статус получен '+fmt(link.received));
+ if(health)times.push((health.response_time?'Отчёт создан '+fmt(health.response_time/1000):'Отчёт получен '+fmt(health.received))+(health.retained?' · кеш':''));
+ if(link?.retained||health?.retained||info?.retained)times.push('Данные из кеша брокера могут устареть.');
+ txt('zTime',times.join(' · '));
+ const q=b.lqi;
+ txt('zQuality',q?.available?'Качество связи LQI · '+q.minimum+'–'+q.maximum+' · показания у '+q.available+' из '+q.enabled+' датчиков':'');
+ txt('zQualityNote',!q?'Проверим датчики LQI при следующем снимке HA.':(q.available?'Последние значения по снимку HA от '+fmt(q.received)+'. LQI не измеряет помехи по каналам.':'Нет доступных показаний LQI в HA.')+(q.disabled?' В HA отключено датчиков Linkquality — '+q.disabled+'.':''));
+ txt('zLimit',[b.invalid.length?'Не удалось разобрать bridge/'+b.invalid.join(', bridge/'):'',b.limited?'Часть отчётов пропущена при нагрузке.':''].filter(Boolean).join(' '));
+}
+$('zConnect').onclick=async()=>{
+ const base=$('zBase').value.trim();
+ if(!base){error('Укажите базовую тему MQTT.');return}
+ if(!confirm('Сохранить базовую тему и включить чтение четырёх служебных тем, включая имена узлов в готовых картах?'))return;
+ await request('z2m_settings',{base,confirm:'listen'});
+ if(state.health?.z2m?.base===base)$('zOptions').open=false;
+};
+$('zDisconnect').onclick=()=>request('z2m_settings',{base:''});
+function radioUnavailable(h,bridge){
+ if(!h.online)return ['Нет связи с HA','После подключения проверим доступность ZHA.'];
+ const source=h.radio.source;
+ if(source==='checking')return ['Проверяем источник','Запрашиваем список интеграций Home Assistant.'];
+ if(source==='multiple')return ['Несколько сетей ZHA','Автоматический выбор координатора отключён. Для замера нужна одна активная сеть ZHA.'];
+ if(source==='inactive')return ['ZHA не загружена','Home Assistant видит ZHA, но интеграция не запущена.'];
+ if(source!=='absent')return ['Источник неизвестен','Не удалось проверить список интеграций HA. Повторим проверку при следующем снимке.'];
+ if(bridge)return ['Zigbee2MQTT','В стандартных сообщениях Zigbee2MQTT нет замера энергии каналов 11–26. '+(h.z2m?.base?'Данные моста показаны ниже.':'Подключите мост ниже, чтобы увидеть рабочий канал и статистику сети.')];
+ return ['Замер недоступен','ZHA не обнаружена. Для измерения энергии каналов BlackBox использует ZHA. С Zigbee2MQTT этот замер недоступен.'];
+}
+function radioStatus(h){
+ const r=h.radio;
  if(!r)return;
+ const ready=h.online&&r.ready;
+ const bridge=!!h.z2m?.base||(h.modules||[]).some(m=>m.key==='zigbee2mqtt'&&['partial','available'].includes(m.level));
+ const wifiOnly=!ready&&!!h.z2m?.base&&!r.interval;
+ show('rfOptions',ready||wifiOnly);
+ for(const id of ['rfScan','rfPeriodLabel','rfWarning'])show(id,ready);
+ txt('rfTitle',ready?'Замеры ZHA и канал Wi-Fi':'Сравнить с каналом Wi-Fi');
+ show('rfStop',!ready&&!!r.interval);
+ $('rfStop').disabled=pending||r.busy;
  const s=r.sample||{},w=r.wifi||{},present=s.energy&&Object.keys(s.energy).length;
- const key=JSON.stringify([r.interval,w,r.sensor,r.detected]);
+ const key=JSON.stringify([r.interval,w,r.sensor,r.detected,ready]);
  if(key!==rfForm&&!rfDirty){
   $('rfPeriod').value=String(r.interval);
   $('rfCh').disabled=r.sensor;$('rfCh').value=String(r.sensor?r.detected||0:w.wifi_channel||0);
   $('rfWidth').value=w.wifi_width||'unknown';rfForm=key
  }
  txt('rfSource',r.sensor?'Канал берётся из датчика HA. Ширину укажите вручную.':'Укажите фактические параметры точки доступа. При автоматическом выборе канала проверяйте их после перезагрузки роутера.');
- txt('rfBadge',r.busy?'Измерение…':!r.ready?'Ожидание ZHA':r.interval?'Каждые '+r.interval+' мин':'Вручную');
+ if(!ready){
+  const [badge,info]=radioUnavailable(h,bridge);
+  txt('rfBadge',badge);txt('rfInfo',info);
+  txt('rfDetails',r.source==='absent'?'Запись событий Home Assistant работает независимо от замеров эфира.':'');
+  txt('rfCounts',r.interval?'Расписание приостановлено до появления активной ZHA.':'');
+  $('rfScan').disabled=true;$('rfSave').disabled=!wifiOnly||pending||r.busy;
+  show('rfPlot',false);rfCurrent='';
+  return
+ }
+ txt('rfBadge','ZHA · '+(r.busy?'Измерение…':r.interval?'Каждые '+r.interval+' мин':'Вручную'));
  $('rfSave').disabled=r.busy||pending;
  $('rfScan').disabled=!r.ready||r.busy||pending||r.wait>0||state.active||!state.health?.online;
  txt('rfScan',r.wait&&!r.busy?'Повтор через '+r.wait+' с':'Измерить сейчас');
- const stamp=JSON.stringify([s,key]);
+ const stamp=JSON.stringify([s,key,bridge]);
  if(stamp===rfCurrent)return;rfCurrent=stamp;
  const desc={offline:'Нет соединения с HA',busy:'Замер пропущен ради записи событий',no_zha:'Нет загруженной ZHA',denied:'Нет доступа к диагностике ZHA',timeout:'Координатор не ответил вовремя',too_large:'Превышен размер диагностики',unavailable:'Нет данных о радиоэфире',invalid:'Ошибка получения диагностики',partial:'Неполный замер'};
  const overlap={unknown:'Для сравнения нужны данные Wi-Fi и Zigbee',primary:'Частота Zigbee попадает в основную полосу Wi-Fi',secondary:'Пересечение с дополнительной полосой Wi-Fi',possible:'Возможно пересечение, уточните ширину и сторону дополнительной полосы',outside:'По указанным каналам пересечения нет'};
  let str=s.at?fmt(s.at)+' · '+(desc[s.state]||'Замер получен'):'Измерений после запуска или изменения параметров пока нет.';
  if(s.channel)str+=' · Zigbee '+s.channel+' ('+(2405+5*(s.channel-11))+' МГц)';
  if(s.wifi_channel)str+=' · Wi-Fi '+s.wifi_channel+(s.wifi_source==='sensor'?' по датчику':' по данным от '+fmt(s.wifi_at));
- txt('rfInfo',str);
+ txt('rfInfo',(bridge?'Замер относится только к ZHA. ':'')+str);
  const plot=$('rfPlot');plot.replaceChildren();show('rfPlot',!!present);
  if(present)for(let k=11;k<=26;k++){
   const box=document.createElement('div'),num=document.createElement('b'),bar=document.createElement('i'),val=document.createElement('span');
@@ -266,19 +414,26 @@ function radioStatus(r){
   box.title=k+' · '+(2405+(k-11)*5)+' МГц · '+(en??'—');
   box.append(num,bar,val);plot.append(box)
  }
- txt('rfDetails',s.at?(overlap[s.overlap]||overlap.unknown)+'. '+(present?'Энергия от 0 до 100. Рабочий канал выделен. Источник сигнала по замеру неизвестен.':''):'Проверьте параметры Wi-Fi и выберите режим измерений.');
+ const compare=s.channel&&s.wifi_channel?(overlap[s.overlap]||overlap.unknown)+'. ':'';
+ const detail=present?'Энергия от 0 до 100. Источник сигнала по замеру неизвестен.':s.state==='partial'?'Измерения энергии отсутствуют.':'';
+ txt('rfDetails',s.at?compare+detail:'Откройте «Замеры ZHA и канал Wi-Fi». Канал Wi-Fi нужен только для сравнения частот.');
  const d=s.delta;
  txt('rfCounts',d?'По всей сети с '+fmt(s.since)+' · успешных '+(d.ok??'—')+' · отказов '+(d.failed??'—')+(s.failure_pct!=null?' ('+s.failure_pct+'%)':'')+' · повторов '+(d.retry??'—')+' · поисков пути '+(d.discoveries??'—')+' · ошибок CCA '+(d.cca??'—'):s.boundary?'Для статистики передач нужен следующий сопоставимый замер.':'');
 }
+$('rfStop').onclick=async()=>{
+ const w=state.health.radio.wifi||{};
+ rfForm='';rfDirty=false;
+ await request('radio_settings',{interval:'0',channel:String(w.wifi_channel||0),width:w.wifi_width||'unknown'});
+};
 $('rfSave').onclick=async()=>{
- const interval=$('rfPeriod').value;
+ const interval=$('rfPeriodLabel').hidden?'0':$('rfPeriod').value;
  if(interval!=='0'&&!confirm('Раз в '+interval+' мин выполнять активный замер ZHA? Команды Zigbee могут задержаться.'))return;
  rfForm='';rfDirty=false;
  await request('radio_settings',{interval,channel:$('rfCh').value,width:$('rfWidth').value,confirm:'active'});
 };
 $('rfScan').onclick=async()=>{
  if(rfDirty){error('Сначала сохраните параметры радиоэфира.');return}
- if(confirm('Запустить активный замер ZHA? На несколько секунд возможна задержка команд.'))await request('radio_scan',{confirm:'active'});
+ if(confirm('Запустить активный замер ZHA? На несколько секунд возможны задержки команд реле, отопления и сообщений датчиков. Если это опасно, нажмите «Отмена».'))await request('radio_scan',{confirm:'active'});
 };
 async function paths(params=''){
  const r=await fetch('./radio/paths'+params,{cache:'no-store'});
@@ -287,14 +442,17 @@ async function paths(params=''){
 }
 $('rfRoutes').ontoggle=async()=>{
  if(!$('rfRoutes').open)return;
+ show('rfRouteControls',false);
+ txt('rfRouteSummary','');$('rfTable').replaceChildren();
  try{
   const {devices}=await paths();
+  show('rfRouteControls',!!devices.length);
   for(const name of ['rfTarget','rfVia']){
    const select=$(name),prev=select.value;select.replaceChildren(new Option('Выберите устройство',''));
    for(const x of devices)select.add(new Option(x.name+' · '+x.nwk.toString(16).padStart(4,'0'),x.id));
    select.value=prev
   }
-  if(!devices.length)txt('rfRouteSummary','В последнем снимке нет данных ZHA.')
+  if(!devices.length)txt('rfRouteSummary','Нет сохранённых устройств ZHA. История маршрутов Zigbee2MQTT здесь недоступна.')
  }catch(e){error(e.message)}
 };
 $('rfRead').onclick=async()=>{
@@ -316,7 +474,9 @@ $('rfRead').onclick=async()=>{
  }catch(e){error(e.message)}finally{$('rfRead').disabled=false}
 };
 function diagnose(h){
- radioStatus(h.radio);
+ bridgeStatus(h.z2m);
+ radioStatus(h);
+ window.meshPanel?.(h);
  renderModules(h);
  const alert=[];
  if(!h.online)alert.push('Нет связи с Home Assistant');
@@ -375,4 +535,4 @@ async function refresh(force=false){
  bounds()
 }
 refresh();setInterval(()=>refresh(),2200)
-</script></html>
+</script><script src="./radio/map.js"></script></html>

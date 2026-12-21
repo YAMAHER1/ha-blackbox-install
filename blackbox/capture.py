@@ -139,22 +139,19 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
         unavailable={}
         times={}
         for src,cmd in SOURCES.items():
+            if src=="zigbee" and getattr(getattr(rec,"radio",None),"source",None)=="absent":
+                continue
             number+=1
             future=replies[number]=asyncio.get_running_loop().create_future()
             try:
                 await ws.send_json(dict(id=number,type=cmd))
                 rows=await asyncio.wait_for(future,20)
+                if src=="integrations" and hasattr(rec,"radio"):
+                    rec.radio.integrations(rows)
                 if rows is None:
                     unavailable[src]="no_data_or_access"
                     continue
                 times[src]=time.time()
-                if src=="integrations" and hasattr(rec,"radio"):
-                    zha=[x.get("entry_id") for x in rows if isinstance(x,dict)
-                         and x.get("domain")=="zha" and x.get("state")=="loaded"]
-                    entry=zha[0] if len(zha)==1 else None
-                    if rec.radio.entry!=entry:
-                        rec.radio.previous=None
-                        rec.radio.entry=entry
                 if src=="entities":
                     devices.clear()
                     devices.update({x["entity_id"]:x["device_id"] for x in rows if x.get("device_id")})
@@ -175,6 +172,8 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
                     unavailable["zigbee_tables"]="empty"
                 del rows
             except (TimeoutError,ValueError,TypeError,KeyError,AttributeError,RecursionError) as e:
+                if src=="integrations" and hasattr(rec,"radio"):
+                    rec.radio.integrations(None)
                 unavailable[src]=type(e).__name__
             finally:
                 replies.pop(number,None)
@@ -183,7 +182,12 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
         except Exception as e:
             unavailable["yaml"]=type(e).__name__
         try:
-            rows=await asyncio.to_thread(from_snapshot,snapshots,unavailable)
+            bridge=getattr(rec,"bridge",None)
+            base=bridge.base if bridge else ""
+            rows=await asyncio.to_thread(from_snapshot,snapshots,unavailable,base)
+            if base:
+                sample=next((m.get("lqi") for m in rows if m["key"]=="zigbee2mqtt"),None)
+                bridge.report_links(base,sample,times.get("states"))
             snapshots["coverage"]=dump(rows)
         except (ValueError,TypeError,AttributeError,KeyError,RecursionError) as e:
             unavailable["coverage"]=type(e).__name__

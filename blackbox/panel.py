@@ -14,10 +14,12 @@ from aiohttp import web,ClientError
 if __package__:
     from .archive import assemble,read
     from .paths import history
+    from .mesh import build_view,zha_map
     from .github_export import Export,send,PublishError
 else:
     from archive import assemble,read
     from paths import history
+    from mesh import build_view,zha_map
     from github_export import Export,send,PublishError
 
 class Cancelled(Exception):
@@ -150,7 +152,7 @@ def panel(rec,peer="172.30.32.2",options=None):
         raise ValueError()
     job=task=None
     export.locked=lambda:bool(job and (job.active or job.ready))
-    rec.radio.paused=lambda:bool(job and job.active)
+    rec.radio.paused=lambda:bool(job and job.active) or rec.bridge.scanning()
     retry=set()
     def remove_file(file):
         try:
@@ -319,12 +321,40 @@ def panel(rec,peer="172.30.32.2",options=None):
         form=await req.post()
         cmd=form.get("action")
         expire()
+        if cmd=="z2m_prepare":
+            try:
+                return web.json_response(rec.bridge.prepare())
+            except RuntimeError:
+                raise web.HTTPConflict(text="Запрос недоступен. Проверьте подключение, запись и время ожидания.")
+        if cmd=="z2m_request":
+            if form.get("confirm")!="accept_network_delay":
+                raise web.HTTPBadRequest(text="Требуется подтверждение риска задержек в сети Zigbee.")
+            try:
+                await rec.bridge.request_map(form.get("nonce"))
+            except (RuntimeError,OSError):
+                raise web.HTTPConflict(text="Подтверждение устарело или отправка не подтверждена. Проверьте статус карты.")
+            return web.json_response({"ok":True})
+        if cmd=="z2m_settings":
+            base=form.get("base","").strip()
+            if "base" not in form or (base and form.get("confirm")!="listen"):
+                raise web.HTTPBadRequest(text="Подтвердите чтение данных Zigbee2MQTT.")
+            try:
+                rec.bridge.configure(base)
+            except ValueError:
+                raise web.HTTPBadRequest(text="Укажите базовую тему без /bridge, пробелов, + или #.")
+            except OSError:
+                raise web.HTTPConflict(text="Не удалось сохранить параметры Zigbee2MQTT.")
+            except RuntimeError:
+                raise web.HTTPConflict(text="Дождитесь окончания запроса карты.")
+            return web.json_response({"ok":True})
         if cmd in ("radio_settings","radio_scan"):
             if cmd=="radio_settings":
                 try:
                     interval=int(form["interval"])
                     if interval and form.get("confirm")!="active":
                         raise ValueError()
+                    if interval and not rec.radio.entry:
+                        raise web.HTTPConflict(text="Для замеров нужна одна загруженная интеграция ZHA.")
                     rec.radio.configure(interval,int(form["channel"]),form["width"])
                 except (KeyError,ValueError):
                     raise web.HTTPBadRequest(text="Проверьте канал, ширину и согласие на замеры.")
@@ -360,6 +390,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             job=None
             rec.checkpoint=None
             rec.radio.last=rec.radio.previous=None
+            rec.bridge.maps.clear()
             rec.emit("history_cleared",dict(at=cutoff))
         elif cmd=="mark":
             if rec.failed or rec.pending:
@@ -468,7 +499,7 @@ def panel(rec,peer="172.30.32.2",options=None):
         missing=details.get("unavailable",{})
         stale = s.get("counters_stale",False)
         health=dict(cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
-            metrics_error=s.get("metrics_error",False),counters_stale=stale,
+            z2m=rec.bridge.status(),metrics_error=s.get("metrics_error",False),counters_stale=stale,
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
             commit=rec.committed,events=rec.saved,error=rec.error,
             snapshot=checkpoint[0] if checkpoint else None,online=rec.online,
@@ -518,6 +549,33 @@ def panel(rec,peer="172.30.32.2",options=None):
                 raise web.HTTPBadRequest(text="Проверьте параметры запроса.")
             return web.json_response(data)
     app.router.add_get("/radio/paths",paths)
+    async def topology(req):
+        target=req.query.get("target") or None
+        origin=req.query.get("source","zha")
+        reverse=req.query.get("reverse","0")
+        hours=req.query.get("hours","12")
+        if (origin not in ("zha","z2m") or hours not in ("1","3","12","24","72")
+                or reverse not in ("0","1") or len(target or "")>128):
+            raise web.HTTPBadRequest(text="Проверьте параметры карты.")
+        if history_lock.locked():
+            raise web.HTTPConflict(text="Дождитесь окончания чтения истории.")
+        def loaded():
+            return rec.failed or rec.stop or rec.q.qsize()>=rec.q.maxsize//10 or rec.radio.paused()
+        async with history_lock:
+            try:
+                if origin=="zha":
+                    data=await asyncio.to_thread(zha_map,store,target,reverse=="1",int(hours),loaded)
+                else:
+                    maps=rec.bridge.maps_since(time.time()-3600*int(hours))
+                    data=await asyncio.to_thread(build_view,maps,target,reverse=="1",loaded)
+            except (ValueError,TypeError,KeyError,AttributeError):
+                raise web.HTTPBadRequest(text="Устройство или снимок недоступны. Обновите карту.")
+            return web.json_response(data)
+    app.router.add_get("/radio/map",topology)
+    async def map_script(req):
+        return web.Response(body=Path(__file__).with_name("mesh.js").read_bytes(),
+                            content_type="application/javascript")
+    app.router.add_get("/radio/map.js",map_script)
     async def shutdown(app):
         if job and job.active:
             job.stop.set()

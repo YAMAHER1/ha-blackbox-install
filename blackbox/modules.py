@@ -107,9 +107,9 @@ platform("thread","Thread","Без полного графа маршрутов"
 def bridge(inv):
     hints=[d for d in inv.src.get('devices',[]) if 'zigbee2mqtt' in
            ' '.join(str(d.get(k,'')) for k in ('manufacturer','model','name')).lower()]
-    if hints:return status('partial','Найдены признаки моста в реестре HA. Прямого подключения к мосту нет')
+    if hints:return status('partial','В реестре HA есть признаки моста. Данные подписки показаны в разделе радиоэфира.')
     if 'mqtt' in inv.known:return status('unknown','Наличие MQTT не подтверждает наличие Zigbee2MQTT')
-    return detect(inv,'zigbee2mqtt') or status('partial','Без прямого подключения к мосту')
+    return detect(inv,'zigbee2mqtt') or status('partial','Состояние подписки см. в разделе радиоэфира')
 
 def coverage(src,missing):
     inv=Inventory(src,missing)
@@ -121,7 +121,18 @@ def coverage(src,missing):
         rows.append(dict(key=key,title=title,**row))
     return rows
 
-def from_snapshot(snapshots,missing):
+def from_snapshot(snapshots,missing,base=""):
     src={k:json.loads(v) for k,v in snapshots.items() if k in
          ('states','entities','devices','integrations','core','errors','zigbee','areas','yaml')}
-    return coverage(src,missing)
+    rows=coverage(src,missing)
+    if base and 'states' in src and 'entities' in src:
+        if __package__:
+            from .z2m import link_quality
+        else:
+            from z2m import link_quality
+        for row in rows:
+            if row["key"]=="zigbee2mqtt":
+                row["lqi"]=link_quality(base,src["entities"],src["states"])
+                if row["lqi"]["enabled"] or row["lqi"]["disabled"]:
+                    row.update(level="partial",note="Датчики LQI обнаружены в реестре HA. Сводка в разделе радиоэфира.")
+    return rows

@@ -171,6 +171,7 @@ class Radio:
             self.sensor = ""
         self.detected = None
         self.entry = None
+        self.source = "checking"
         self.previous = None
         self.last = None
         self.busy = False
@@ -217,8 +218,27 @@ class Radio:
                                                        interval_minutes=interval, **self.context())))
         self.wake.set()
 
+    def integrations(self, rows, *, checking=False):
+        """Only one loaded ZHA entry can supply energy measurements."""
+        entry = None
+        source = "checking" if checking else "unknown"
+        if isinstance(rows, list) and all(isinstance(item, dict) for item in rows):
+            entries = [item for item in rows if item.get("domain") == "zha"]
+            loaded = [item.get("entry_id") for item in entries if item.get("state") == "loaded"]
+            if not loaded:
+                source = "inactive" if entries else "absent"
+            elif len(loaded) > 1:
+                source = "multiple"
+            elif isinstance(loaded[0], str) and re.fullmatch(r"[A-Za-z0-9]{20,64}", loaded[0]):
+                entry, source = loaded[0], "ready"
+        if self.entry != entry:
+            self.previous = self.last = None
+            self.pending = False
+        self.entry, self.source = entry, source
+
     def status(self):
         return dict(interval=self.interval, wifi=self.wifi, ready=bool(self.entry),
+                    source=self.source,
                     sensor=bool(self.sensor), detected=self.detected,
                     busy=self.busy or self.pending, sample=self.last,
                     wait=max(0, math.ceil(self.next_attempt - time.monotonic())))
@@ -284,6 +304,8 @@ class Radio:
             result = dict(state="invalid")
         finally:
             self.busy = False
+        if entry != self.entry:
+            return
         if result["state"] not in ("ok", "partial"):
             self.previous = None
         result.update(at=result.get("at", time.time()), interval_minutes=self.interval,
@@ -303,6 +325,6 @@ class Radio:
                         continue
                     except TimeoutError:
                         pass
-                if time.monotonic() >= self.next_attempt:
+                if self.entry and time.monotonic() >= self.next_attempt:
                     await self.once(session, token)
                 self.due = time.monotonic() + self.interval * 60 if self.interval else None
