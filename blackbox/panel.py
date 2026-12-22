@@ -346,7 +346,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             value=form.get("value")
             if not isinstance(key,str) or not isinstance(value,str):
                 raise web.HTTPBadRequest(text="Не указаны параметр и значение.")
-            if key in ("trace_capture","z2m_nodes","z2m_inventory"):
+            if key in ("trace_capture","z2m_nodes","z2m_inventory","auto_diagnostics"):
                 if value not in ("true","false"):
                     raise web.HTTPBadRequest(text="Недопустимое положение переключателя.")
                 value=value=="true"

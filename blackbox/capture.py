@@ -160,8 +160,10 @@ def project(src,rows):
 async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
     if __package__:
         from .modules import from_snapshot
+        from .autowatch import load_view
     else:
         from modules import from_snapshot
+        from autowatch import load_view
     number=99
     while True:
         dirty.clear()
@@ -215,12 +217,21 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
             bridge=getattr(rec,"bridge",None)
             base=bridge.base if bridge else ""
             opts=getattr(getattr(rec,"store",None),"options",{})
-            flags={k:bool(opts.get(k)) for k in ("trace_capture","z2m_nodes","z2m_inventory")}
+            flags={k:bool(opts.get(k)) for k in ("trace_capture","z2m_nodes","z2m_inventory","auto_diagnostics")}
             flags.update(bridge=bool(base),entry_stream=getattr(rec,"entry_stream",None))
             snapshots["collection"]=dump(flags)
             if hasattr(bridge,"catalog"):
                 snapshots["z2m_inventory"]=dump(bridge.catalog if base and opts.get("z2m_inventory") else {})
                 snapshots["z2m_info"]=dump(bridge.info_snapshot if base else {})
+            if hasattr(bridge,"auto") and "states" in snapshots and "entities" in snapshots:
+                try:
+                    network=bridge.maps[0][1] if bridge.maps and time.time()-bridge.maps[0][0]<3600 else []
+                    fleet,states=await asyncio.to_thread(load_view,snapshots,network,opts)
+                    if opts is rec.store.options and bridge.base==base and rec.online:
+                        summary=bridge.auto.snapshot(fleet,states,times["states"])
+                        snapshots["auto_watch"]=dump(summary)
+                except (ValueError,TypeError,AttributeError,KeyError,RecursionError,OverflowError):
+                    unavailable["auto_watch"]="limited"
             rows=await asyncio.to_thread(from_snapshot,snapshots,unavailable,base)
             if base:
                 sample=next((m.get("lqi") for m in rows if m["key"]=="zigbee2mqtt"),None)

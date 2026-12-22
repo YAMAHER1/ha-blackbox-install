@@ -115,6 +115,10 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 .prefBlock .prefEntry{display:grid;grid-template-columns:minmax(0,1fr) auto;font-size:14px}
 #prefResult{color:var(--accent);font-weight:600}
 #prefWarning{background:#fff0dd;color:#883a17;padding:10px;border-radius:8px}
+#autoTargets>div{padding:9px 12px;border-left:3px solid var(--accent);margin-bottom:5px;font-size:14px;overflow-wrap:anywhere}
+#autoTargets:empty,#autoHint:empty{display:none}
+#sourcesMenu[open]{display:grid;gap:12px}
+#sourcesMenu[open]>*:not(summary){margin-top:10px}
 #monitorBox:not([hidden]){display:grid;gap:10px;min-width:0}
 #monitorBox select{display:block;width:100%;margin-top:5px}
 #monitorBox label,#focus details,#recentResult{min-width:0;overflow-wrap:anywhere}
@@ -122,12 +126,18 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #focus details>div+div,#recentResult small{margin-top:10px}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.10.0</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.11.0</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
 <section id="diagnostics">
 <div class="row"><h2>Настройки диагностики</h2><span id="prefBadge" class="tag">Загрузка…</span></div>
+<label class="switchRow"><strong>Автоматическая диагностика</strong><input id="auto_diagnostics" type="checkbox" role="switch" aria-describedby="autoSummary" disabled></label>
+<small id="autoSummary" role="status">Ждём первый снимок Home Assistant.</small>
+<div id="autoTargets"></div>
+<button id="autoSetup" hidden>Подключить диагностику Zigbee2MQTT</button>
+<small id="autoHint"></small>
+<details id="sourcesMenu"><summary>Источники и ручное наблюдение</summary>
 <label class="switchRow"><strong>Счётчики Zigbee2MQTT</strong><input id="z2m_nodes" type="checkbox" role="switch" aria-describedby="nodeNote" disabled></label>
 <small id="nodeNote">По каждому устройству отдельно. Адреса и счётчики попадают в локальный журнал и аудит.</small>
 <label class="switchRow"><strong>Реестр Zigbee2MQTT</strong><input id="z2m_inventory" type="checkbox" role="switch" aria-describedby="catalogNote" disabled></label>
@@ -138,20 +148,21 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <small>Только последние сообщения в памяти MQTT Home Assistant. Исходные темы и тексты не сохраняются.</small>
 <div id="recentResult" aria-live="polite"></div>
 <label>Наблюдать сообщения MQTT<select id="trackMinutes"><option value="10">10 минут</option><option value="30">30 минут</option><option value="60">60 минут</option></select></label>
-<small>До трёх устройств с общим таймером. При добавлении отсчёт начинается заново. Читаются состояние, доступность и команды. Возможна короткая пауза в сборе MQTT.</small>
+<small>Ручной выбор временно заменяет автоматический. До трёх устройств с общим таймером. При добавлении отсчёт начинается заново. Читаются состояние, доступность и команды. Возможна короткая пауза в сборе MQTT.</small>
 <div class="row"><button id="trackStart">Начать наблюдение</button><button id="trackStop" hidden>Остановить все</button></div>
 <small id="trackNote"></small>
 </div>
 <button id="goBridge" hidden>Подключить Zigbee2MQTT</button>
 <label class="switchRow"><strong>Трассы автоматизаций HA</strong><input id="trace_capture" type="checkbox" role="switch" aria-describedby="traceStatus" disabled></label>
 <small id="traceStatus"></small>
+</details>
 <small id="prefWarning" role="alert" hidden>Часть настроек не удалось прочитать. Проверьте действующие значения.</small>
 <details id="prefMore"><summary>Устройства, кнопки и канал Wi-Fi</summary>
 <div class="row"><small id="pickStatus"></small><button id="pickRefresh">Обновить список</button></div>
 <datalist id="entityChoices"></datalist><datalist id="sensorChoices"></datalist><datalist id="addressChoices"></datalist>
 <div class="prefBlock">
-<h3>Установлены рядом</h3>
-<small>Выберите две сущности разных устройств. Аудит учтёт соседство при сравнении потерь связи. До 64 пар.</small>
+<h3>Установлены рядом · необязательно</h3>
+<small>Для сравнения ящик сам подбирает похожие устройства. Укажите пару только для уточнения физического соседства. До 64 пар.</small>
 <div id="list_colocated"></div>
 <div class="grid"><label>Первое устройство<input id="pairA" list="entityChoices" placeholder="switch.lamp" maxlength="160" autocapitalize="off" spellcheck="false"></label>
 <label>Второе устройство<input id="pairB" list="entityChoices" placeholder="switch.tree" maxlength="160" autocapitalize="off" spellcheck="false"></label></div>
@@ -477,7 +488,7 @@ function renderModules(h){
  }
 }
 // Diagnostic controls use saved values. Never rewrite unfinished inputs on a status poll.
-const prefNames={z2m_inventory:'реестр',feedback:'обратная связь',z2m_nodes:'счётчики',trace_capture:'трассы',colocated:'пары',critical_loads:'нагрузки',z2m_buttons:'кнопки',wifi_channel_entity:'канал Wi-Fi'};
+const prefNames={auto_diagnostics:'автодиагностика',z2m_inventory:'реестр',feedback:'обратная связь',z2m_nodes:'счётчики',trace_capture:'трассы',colocated:'пары',critical_loads:'нагрузки',z2m_buttons:'кнопки',wifi_channel_entity:'канал Wi-Fi'};
 let prefRendered='',prefSaving=false,pickGeneration=0,pickBase,saveTimer;
 function prefEntries(key){return (state.preferences.values[key]||'').split(',').filter(Boolean)}
 function prefControls(){
@@ -503,8 +514,18 @@ function appendPref(key,fields,sep){
  if(parts.some(v=>!v||v.includes(','))){error('Заполните все поля. Для каждой записи используйте отдельное добавление.');return}
  setPref(key,[...prefEntries(key),parts.join(sep)].join(','),fields);
 }
-for(const key of ['z2m_nodes','trace_capture','z2m_inventory'])$(key).onchange=()=>setPref(key,String($(key).checked));
+for(const key of ['auto_diagnostics','z2m_nodes','trace_capture','z2m_inventory'])$(key).onchange=()=>setPref(key,String($(key).checked));
 $('goBridge').onclick=()=>{$('zOptions').open=true;$('zOptions').scrollIntoView({block:'center'})};
+const watchReasons={unavailable:'недоступно',unknown:'нет значения',range:'проверить показание',silent:'задержка отчёта HA',comparison:'для сравнения'};
+const watchBasis={owner:'пара владельца',area:'одна зона',model:'одинаковая модель',gateway:'общий шлюз',mesh:'связь на карте сети',recent:'недавний отчёт HA',area_bridge_model_channels:'сходство по реестру'};
+function watchLine(r,targets=[]){
+ const name=targets.find(x=>x[0]===r.address)?.[1]||r.entity_id;
+ return [name,watchReasons[r.reason]||r.reason,...(r.basis||[]).map(k=>watchBasis[k]||k)].join(' · ');
+}
+$('autoSetup').onclick=()=>{
+ const z=state.health.z2m,base=z.base||z.automatic?.suggested;
+ if(base&&confirm('Подключить '+base+' и включить реестр, счётчики и автодиагностику? Локально сохранятся адреса, история HA и показания до трёх выбранных устройств за сеанс.'))setPref('auto_setup',base);
+};
 $('trackStart').onclick=()=>request('monitor_device',{address:$('trackDevice').value,minutes:$('trackMinutes').value});
 $('trackStop').onclick=()=>request('monitor_device',{minutes:'0'});
 $('trackDevice').onchange=()=>txt('recentResult','');
@@ -548,7 +569,7 @@ function renderPrefs(v){
   pickBase=z.base;pickGeneration++;$('addressChoices').replaceChildren();
   if($('prefMore').open)pickLists();
  }
- for(const key of ['z2m_nodes','trace_capture','z2m_inventory'])$(key).checked=p.values[key];
+ for(const key of ['auto_diagnostics','z2m_nodes','trace_capture','z2m_inventory'])$(key).checked=p.values[key];
  const targets=z.targets||[],select=$('trackDevice'),signature=JSON.stringify(targets);
  if(select.dataset.items!==signature){
   const was=select.value;
@@ -557,6 +578,16 @@ function renderPrefs(v){
   if(targets.some(([k])=>k===was))select.value=was;
   txt('recentResult','');
  }
+ const a=z.automatic||{},enabled=p.values.auto_diagnostics,chosen=a.active||[];
+ const statuses={waiting:'Ждём снимок HA.',ha_only:'Работает по данным HA.',connecting:'Ждём реестр моста.',busy:'Сбор отложен из-за нагрузки или запроса карты.',manual:'Идёт ручное наблюдение.',active:'Идёт автоматическое наблюдение.',ready:'Наблюдаем за состояниями HA.',limited:'Часть данных недоступна.'};
+ const canSetup=enabled&&(z.base||a.suggested)&&(!z.base||!p.values.z2m_inventory||!p.values.z2m_nodes);
+ show('autoSetup',!!canSetup);
+ txt('autoSetup',z.base?'Включить полный сбор Zigbee2MQTT':'Подключить найденный Zigbee2MQTT');
+ txt('autoSummary',!enabled?'Автодиагностика выключена.':[(statuses[a.state]||'Ожидаем данные.'),a.scanned?'Устройств Zigbee в HA · '+a.scanned:'',a.limited?'Выборка ограничена.':'',a.problems?'Требуют проверки · '+a.problems:'',chosen.length?'Осталось до '+Math.ceil(a.remaining/60)+' мин.':''].filter(Boolean).join(' '));
+ const watched=$('autoTargets');watched.replaceChildren();
+ if(enabled)for(const r of chosen)simple('div',watched,watchLine(r,targets));
+ if(enabled&&!chosen.length)for(const r of (a.issues||[]).slice(0,3))simple('div',watched,watchLine(r));
+ txt('autoHint',!enabled?'Ручные настройки доступны ниже.':canSetup?'Для подробной записи MQTT подтвердите доступ к мосту один раз. Устройства и пары выбираются автоматически.':!z.base&&a.needs_base?'Для нескольких или неопознанных мостов выберите базовую тему в настройках источников.':'Устройства для сравнения подбираются автоматически. Наблюдение не отправляет команд приборам.');
  show('monitorBox',!!(p.values.z2m_inventory&&targets.length));
  show('trackStop',!!z.tracking?.length);
  txt('catalogNote','Устройства, группы и события моста. IEEE-адреса попадут в локальный архив. '+(p.values.z2m_inventory?(z.invalid?.includes('inventory')?'Проверьте доступ и формат сообщений.':!z.base?'Подключите Zigbee2MQTT.':targets.length?'Доступно для наблюдения · '+targets.length:'Ждём реестр и точные имена устройств.'):''));
@@ -824,6 +855,17 @@ function drawDetails(data,clearList,loads){
  const status={disabled:'отключён',missing:'нет состояния',restored:'восстановлен из памяти',known:'значение есть',unavailable:'недоступен',unknown:'значение неизвестно'};
  const evidence={no_value:'нет значения',device_only:'есть только активность устройства',insufficient:'недостаточно данных',value_activity:'значение менялось',ha_report_only:'HA повторил значение'};
  const flags={other_channel_active:'другой канал менялся',mqtt_varied_ha_constant:'в MQTT значения менялись, в HA изменений не видно',check_humidity:'проверить влажность',check_pressure:'проверить давление',clock:'проверить часы',slower_last_seen:'связь стала реже'};
+ if(data.suspects?.length){
+  simple('div',info,'По последнему снимку · '+fmt(data.baseline_at));
+  for(const entry of data.suspects)simple('small',info,watchLine({entity_id:entry.entity_id,reason:entry.reason})+(entry.peer?' · сравнить с '+entry.peer:''));
+ }
+ if(data.automatic?.length){
+  simple('div',info,'Автоматическая диагностика MQTT');
+  for(const entry of data.automatic.slice(-20).reverse()){
+   if(entry.targets)for(const r of entry.targets)simple('small',info,fmt(entry.at)+' · '+watchLine(r));
+   if(entry.action==='history_unavailable')simple('small',info,fmt(entry.at)+' · история HA недоступна для '+entry.address);
+  }
+ }else if(data.selected?.length)for(const r of data.selected)simple('small',info,'На момент снимка · '+watchLine(r));
  simple('div',profiles,'Устройств · '+data.profiles.length+'. Расхождения требуют проверки модели и версии прошивки. Повтор значения в HA или MQTT может идти из кеша.');
  page(profiles,data.profiles,(row,p)=>{
   const pane=simple('details',row,'');
@@ -831,7 +873,7 @@ function drawDetails(data,clearList,loads){
   simple('div',pane,[p.source,p.manufacturer,p.address,p.quirk_class||p.converter,p.software_build_id||p.sw_version,p.power_source].filter(Boolean).join(' · '));
   if(p.expected.length)simple('small',pane,'Возможные каналы · '+p.expected.join(', '));
   for(const k of p.checks)simple('small',pane,codes[k]||k.replace('_no_registry_match',' · не найдено совпадение в HA').replace('_disabled',' · отключено').replace('_missing',' · нет состояния'));
-  for(const c of p.channels)simple('div',pane,[c.entity_id,status[c.status],evidence[c.evidence],c.mqtt_live!=null?'MQTT '+c.mqtt_live+' · из кеша '+c.mqtt_cached:'',...(c.flags||[]).map(k=>flags[k]||k)].filter(Boolean).join(' · '));
+  for(const c of p.channels)simple('div',pane,[c.entity_id,status[c.status],evidence[c.evidence],c.rhythm?.samples?'Интервал отчётов HA по снимкам ~'+c.rhythm.median_s+' с':'',c.mqtt_live!=null?'MQTT '+c.mqtt_live+' · из кеша '+c.mqtt_cached:'',...(c.flags||[]).map(k=>flags[k]||k)].filter(Boolean).join(' · '));
  });
  const cause={multiple_platforms:'несколько платформ',shared_gateway:'общий шлюз',shared_integration:'общая интеграция',undetermined:'нет общей привязки'};
  simple('div',outages,'Канальных эпизодов в выборке · '+data.episodes.length+'. Одновременность не устанавливает причину. Одно событие может попасть в несколько интервалов.');
@@ -839,7 +881,8 @@ function drawDetails(data,clearList,loads){
  const end={gap:'запись прервалась',open:'конец не виден',recovered:'восстановлено',unknown:'результат неизвестен'};
  page(outages,data.episodes,(row,e)=>{
   row.textContent=e.entity_id+' · '+fmt(e.start)+(e.seq?'':' · уже недоступно в начале')+' · '+e.duration_s+' с · '+end[e.outcome];
-  if(e.peer)simple('small',row,e.peer+' · '+(e.reason==='owner'?'установлены рядом':'похожее устройство')+' · '+(e.activity?'в это время есть обновление HA':'свежих подтверждений в это время нет'));
+  if(e.peer)simple('small',row,[e.peer,...(e.basis||[e.reason]).map(k=>watchBasis[k]||k),e.activity?'есть обновление HA':'обновлений HA за это время не видно',e.peer_mqtt_seq?'публикация MQTT №'+e.peer_mqtt_seq:''].filter(Boolean).join(' · '));
+  if(e.mqtt_seq)simple('small',row,'От этого устройства была публикация MQTT №'+e.mqtt_seq);
  });
  const h=data.bridge.health, b=data.bridge.info;
  simple('div',messages,[b?.version?'Zigbee2MQTT '+b.version:'Версия моста неизвестна',b?.adapter,b?.revision,b?.zigbee_herdsman_converters?'конвертеры '+b.zigbee_herdsman_converters:'',b?.retained?'сведения из кеша':''].filter(Boolean).join(' · '));

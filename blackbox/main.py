@@ -395,6 +395,8 @@ class Recorder:
                 if not self.stop:
                     await asyncio.sleep(4)
             for stamp,kind,body in batch:
+                if not self.failed and kind in ("state_changed","loss","disconnected","startup","shutdown"):
+                    self.bridge.auto.event(stamp,kind,body)
                 if kind=="z2m_bridge" and not self.failed:
                     self.bridge.committed(stamp,body)
                 if kind=="checkpoint" and not self.failed:
@@ -438,6 +440,7 @@ class Recorder:
             deadline=time.monotonic()+30
             replies={}
             dirty=asyncio.Event()
+            self.refresh_diagnostics=dirty
             worker=None
             try:
                 while True:
@@ -498,7 +501,7 @@ class Recorder:
                                     self.radio.sensor_report({"entity_id":obj,"state":(data.get("new_state") or {}).get("state")})
                                 if isinstance(obj,str) and obj in devices:
                                     body["device"]=devices[obj]
-                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch","z2m_gesture","integration_status","z2m_inventory","z2m_device","mqtt_history","collection_status"}:
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch","z2m_gesture","integration_status","z2m_inventory","z2m_device","mqtt_history","collection_status","auto_watch"}:
                                 kind="ha:"+kind
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):
@@ -541,13 +544,15 @@ async def build():
         monitor = asyncio.create_task(rec.monitor(token))
         radio = asyncio.create_task(rec.radio.run(token))
         bridge = asyncio.create_task(rec.bridge.run(token,URL))
+        observer = asyncio.create_task(rec.bridge.auto.run(token,URL))
         traces = asyncio.create_task(rec.traces.serve(token,URL))
         yield
         traces.cancel()
+        observer.cancel()
         bridge.cancel()
         radio.cancel()
         monitor.cancel()
-        await asyncio.gather(monitor,radio,bridge,traces,return_exceptions=True)
+        await asyncio.gather(monitor,radio,bridge,traces,observer,return_exceptions=True)
         rec.emit("shutdown",{})
         rec.stop = True
         await writer

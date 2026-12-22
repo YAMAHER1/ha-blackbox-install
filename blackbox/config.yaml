@@ -1,6 +1,6 @@
 name: HA BlackBox
 slug: ha_blackbox
-version: "0.10.0"
+version: "0.11.0"
 description: Регистрация событий и снимков Home Assistant за 72 часа
 arch: [amd64, aarch64]
 startup: application
@@ -24,6 +24,7 @@ options:
   github_enabled: false
   settings_unlocked: false
   trace_capture: true
+  auto_diagnostics: true
   z2m_nodes: false
   z2m_inventory: false
 schema:
@@ -34,6 +35,7 @@ schema:
   github_repository: "str?"
   settings_unlocked: bool
   trace_capture: bool?
+  auto_diagnostics: bool?
   wifi_channel_entity: "str?"
   z2m_nodes: bool?
   z2m_inventory: bool?

@@ -371,6 +371,15 @@ def build(a,stats,meta,job):
                  f"События {pair['first_seq']} и {pair['second_seq']}, интервал {pair['delta_s']} с.",
                  "Сверить с ожидаемой длительностью импульса.")
     details=a.history.result(a,stats,meta,loads)
+    for profile in details["profiles"]:
+        for ch in profile["channels"]:
+            rhythm=ch.get("rhythm",{})
+            at=details.get("baseline_at")
+            if (rhythm.get("overdue") and ch.get("property") in ("temperature","humidity","co2","pressure")
+                    and at and 0<=meta["end"]-at<=660 and ch["status"]=="known"):
+                card(3,"late_report",ch["entity_id"],"В последнем снимке HA есть задержка отчёта",
+                     f"Возраст отчёта {rhythm['age_s']} с. Порог наблюдения {rhythm['limit_s']} с.",
+                     "Проверить публикации канала. Неизменное значение само по себе допустимо.")
     for window in stats["execution"]["windows"]:
         if window.get("status")=="capacity_observed":
             card(3,"capacity",window["source"],"В момент триггера правило было занято",
@@ -417,6 +426,8 @@ def introduction(report):
            "Подробности в activity.json → diagnosis, сценарии в dependencies.json → objects → model."]
     extra=report.get("details",{})
     if extra:
+        starts=sum(x.get("action")=="start" for x in extra.get("automatic",[]))
+        lines.append(f"Автоматических сеансов MQTT, начатых в этом окне, — {starts}. Подбор и основания в details → automatic.")
         lines.extend([f"Паспортов Zigbee {len(extra['profiles'])}. Эпизодов недоступности каналов {len(extra['episodes'])}. "
                       f"Команд с назначенным датчиком обратной связи {len(extra['feedback'])}.",
                       "Для разбора отказов откройте activity.json → diagnosis → details. Отсутствие наблюдений не доказывает исправность.",

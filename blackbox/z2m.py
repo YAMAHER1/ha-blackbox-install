@@ -15,11 +15,11 @@ from pathlib import Path
 from aiohttp import ClientSession, ClientTimeout
 
 if __package__:
-    from . import telemetry
+    from . import telemetry, autowatch
     from .radio import integer, channel_overlap, WIDTHS
     from .vault import atomic
 else:
-    import telemetry
+    import telemetry, autowatch
     from radio import integer, channel_overlap, WIDTHS
     from vault import atomic
 
@@ -137,6 +137,7 @@ def link_quality(base, entities, states):
 class Bridge:
     def __init__(self, rec):
         self.rec = rec
+        self.auto = autowatch.AutoWatch(self)
         self.path = Path(rec.store.path).with_name("z2m.json")
         self.base = ""
         self.changed = asyncio.Event()
@@ -173,6 +174,7 @@ class Bridge:
         self.clear_catalog()
 
     def clear_catalog(self):
+        self.auto.reset()
         self.catalog={}
         self.info_snapshot={}
         self.aliases={}
@@ -183,7 +185,7 @@ class Bridge:
             self.timer.cancel()
         self.timer=None
 
-    async def recent(self,address,token,url):
+    async def recent(self,address,token,url,automatic=False):
         if __package__:
             from .preferences import mqtt_device
         else:
@@ -210,7 +212,10 @@ class Bridge:
                 items=await asyncio.to_thread(telemetry.recent_messages,reply.get("result"),base+"/"+name)
         if not self.rec.store.options.get("z2m_inventory") or self.base!=base or self.aliases.get(address)!=name:
             raise ValueError()
-        if not self.rec.emit("mqtt_history",dict(address=address,network_ref=network_ref(base),items=items)):
+        if automatic and (address not in self.auto.selected or not self.auto.enabled or
+                          time.monotonic()>=self.auto.until):
+            raise ValueError()
+        if not self.rec.emit("mqtt_history",dict(address=address,network_ref=network_ref(base),items=items,automatic=automatic)):
             raise ValueError()
         return items
 
@@ -222,6 +227,7 @@ class Bridge:
                     minutes not in (10,30,60) or address not in self.aliases or
                     (address not in self.track and len(self.track)>=3)):
                 raise ValueError()
+            self.auto.cancel("manual")
             self.track[address]=self.aliases[address]
             self.track_until=time.monotonic()+minutes*60
         else:
@@ -236,6 +242,7 @@ class Bridge:
         self.track.clear()
         self.track_until=0
         self.timer=None
+        self.auto.dirty.set()
         self.reload_buttons()
 
     def extra(self,kind,payload,retained,base,addr):
@@ -247,6 +254,9 @@ class Bridge:
             projected,names=telemetry.inventory(kind,data)
             if kind=="devices":
                 self.aliases=names
+                if any(names.get(a)!=n for a,n in self.auto.selected.items()):
+                    self.auto.cancel("renamed")
+                self.auto.dirty.set()
                 if any(names.get(a)!=n for a,n in self.track.items()):
                     self.expire()
             record=dict(kind=kind,**common,**projected)
@@ -261,12 +271,13 @@ class Bridge:
             record=dict(**common,**result)
             event="z2m_device"
         else:
-            if time.monotonic()>=self.track_until or addr not in self.track:
+            automatic=(addr in self.auto.selected and self.auto.enabled and time.monotonic()<self.auto.until)
+            if not automatic and (time.monotonic()>=self.track_until or addr not in self.track):
                 return
             result=telemetry.sample(kind,data)
             if not result:
                 return
-            record=dict(kind=kind,address=addr,values=result,**common)
+            record=dict(kind=kind,address=addr,values=result,automatic=automatic,**common)
             event="z2m_device"
         if (self.rec.failed or self.rec.q.qsize()>=self.rec.q.maxsize//10 or not self.rec.emit(event,record)):
             self.limited=True
@@ -373,7 +384,7 @@ class Bridge:
         channel = self.latest.get("info",{}).get("channel")
         wifi = self.rec.radio.context()
         return dict(base=self.base, state=self.state, latest=self.latest,
-                    targets=sorted(self.aliases.items()),tracking=list(self.track),
+                    automatic=self.auto.status(),targets=sorted(self.aliases.items()),tracking=list(self.track),
                     track_s=max(0,int(self.track_until-time.monotonic())),reset_on_check=self.mode,
                     node_report=self.node_report,node_cached=self.node_cached, lqi=self.lqi, invalid=sorted(self.invalid),
                     can_request=self.can_request(), wait=max(0,int(self.next_request-time.monotonic()+.999)),
@@ -393,7 +404,8 @@ class Bridge:
         if opts.get("z2m_inventory"):
             for name in ("devices","groups","event"):
                 extra[base+"/bridge/"+name]=(name,None)
-            for addr,name in self.track.items():
+            tracking=self.track or (self.auto.selected if self.auto.enabled and time.monotonic()<self.auto.until else {})
+            for addr,name in tracking.items():
                 for suffix,kind in (("","reading"),("/availability","availability"),("/set","set")):
                     extra[base+"/"+name+suffix]=(kind,addr)
         for topic in dict.fromkeys([*buttons,*extra]):
@@ -444,6 +456,7 @@ class Bridge:
                     if not pending:
                         self.state = "listening"
                         self.socket = ws
+                        self.auto.dirty.set()
                     continue
                 if msg.get("type")!="event":
                     continue

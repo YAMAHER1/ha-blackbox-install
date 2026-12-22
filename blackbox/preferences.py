@@ -12,7 +12,7 @@ else:
     from vault import atomic
 
 
-DEFAULTS = dict(trace_capture=True, z2m_nodes=False, z2m_inventory=False, feedback="", z2m_buttons="", colocated="",
+DEFAULTS = dict(trace_capture=True, auto_diagnostics=True, z2m_nodes=False, z2m_inventory=False, feedback="", z2m_buttons="", colocated="",
                 critical_loads="", wifi_channel_entity="")
 
 
@@ -109,7 +109,15 @@ class Preferences:
         if revision != self.revision:
             raise RuntimeError("Настройки изменились в другой вкладке. Проверьте значения и повторите.")
         changes = dict(self.overrides)
-        if key == "reset" and value == "ha":
+        connect=False
+        if key == "auto_setup":
+            fleet=rec.bridge.auto.fleet
+            expected=rec.bridge.base or (fleet.suggested if fleet else "")
+            if not expected or value!=expected or rec.bridge.scanning():
+                raise RuntimeError("Проверьте выбранный мост и завершение запроса карты.")
+            connect=not rec.bridge.base
+            changes.update(auto_diagnostics=True,z2m_inventory=True,z2m_nodes=True)
+        elif key == "reset" and value == "ha":
             changes.clear()
         else:
             changes[key] = validate(key, value)
@@ -119,8 +127,14 @@ class Preferences:
             raise RuntimeError("Дождитесь окончания запроса карты.")
         if "wifi_channel_entity" in diff and (rec.radio.busy or rec.radio.pending):
             raise RuntimeError("Дождитесь окончания измерения радиоэфира.")
-        # Commit before updating any live collector. A failed write changes nothing.
+        # Save the optional bridge only after persisting the chosen collection settings.
         atomic(self.path, json.dumps(changes, ensure_ascii=False).encode())
+        if connect:
+            try:
+                rec.bridge.configure(value)
+            except (OSError,ValueError,RuntimeError):
+                atomic(self.path,json.dumps(self.overrides,ensure_ascii=False).encode())
+                raise
         self.store.options = new
         self.overrides = changes
         self.revision = secrets.token_hex(12)
@@ -135,6 +149,12 @@ class Preferences:
             rec.bridge.clear_catalog()
         if diff & {"z2m_buttons","z2m_inventory"}:
             rec.bridge.reload_buttons()
+        if "auto_diagnostics" in diff:
+            if not new["auto_diagnostics"]:
+                rec.bridge.auto.cancel("disabled")
+            rec.bridge.auto.dirty.set()
+        if diff & {"z2m_inventory","auto_diagnostics","colocated","critical_loads"} and hasattr(rec,"refresh_diagnostics"):
+            rec.refresh_diagnostics.set()
         if diff and hasattr(rec,"emit"):
             rec.emit("collection_status", {k:(new[k] if type(new[k]) is bool else len(new[k].split(",")) if new[k] else 0)
                                            for k in sorted(diff)})

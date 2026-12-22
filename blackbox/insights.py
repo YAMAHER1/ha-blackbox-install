@@ -3,11 +3,13 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 
 if __package__:
+    from .autowatch import Fleet
     from .observation import ieee_id
     from .telemetry import obj, rows, fields
     from .review import event_time
     from .z2m import network_ref
 else:
+    from autowatch import Fleet
     from observation import ieee_id
     from telemetry import obj, rows, fields
     from review import event_time
@@ -76,6 +78,8 @@ class History:
         self.bridge = {}
         self.catalog = {}
         self.messages = deque(maxlen=3000)
+        self.automatic = deque(maxlen=160)
+        self.baseline = {}
         self.last = {}
         self.limits = set()
         self.start = None
@@ -104,6 +108,10 @@ class History:
                         self.limits.add("reports")
                 if len(self.last) < 40000 or prev:
                     self.last["at", uid] = at
+        if src=="auto_watch" and isinstance(data,dict):
+            self.baseline=data
+            if data.get("limited"):
+                self.limits.add("auto_watch")
         if src == "z2m_info" and isinstance(data,dict):
             if data:
                 self.bridge["info"] = data
@@ -177,6 +185,8 @@ class History:
                         self.limits.add("activity")
         elif kind == "z2m_inventory" and body.get("kind") in ("groups", "devices"):
             self.catalog[body["kind"]] = body
+        elif kind == "auto_watch":
+            self.add(self.automatic,dict(body,at=t,seq=seq),"auto_watch")
         elif kind == "mqtt_history":
             for item in rows(body.get("items"),30):
                 self.add(self.messages, dict(item, address=body.get("address"), at=t, seq=seq,
@@ -201,6 +211,21 @@ class History:
 
     def compare(self, a, end, members, nearby):
         out = []
+        fleet = Fleet(a.registry,a.src.get("devices"),a.updated,a.src.get("zigbee"),options=a.options)
+        network = obj(self.catalog.get("devices")).get("network_ref")
+        live=defaultdict(list)
+        for msg in self.messages:
+            if (not msg.get("history") and msg.get("retained") is False and msg.get("kind")=="reading"
+                    and msg.get("network_ref")==network):
+                live[msg.get("segment"),msg.get("address")].append((msg["at"],msg["seq"]))
+        def sample(did,episode,end):
+            if did not in fleet.addresses or network_ref(fleet.bases[did])!=network:
+                return None
+            events=live.get((episode["segment"],fleet.addresses[did]),[])
+            pos=bisect_left(events,(episode["start"],episode["seq"] or 0))
+            if pos<len(events) and events[pos]<(end,episode.get("end_seq",2**63)):
+                return events[pos][1]
+        ranked={}
         for episode in self.episodes:
             uid = episode["entity_id"]
             did = a.recurrence.devices.get(uid)
@@ -209,19 +234,27 @@ class History:
             start, stop = episode["start"], episode.get("end", end)
             row = dict(episode, device_id=did, duration_s=round(max(0, stop-start), 2))
             candidates = []
+            if uid not in ranked:
+                ranked[uid]=fleet.candidates(uid,a.updated,end,include_down=True)
+            pairs={d:(k,"owner" if "owner" in f else "automatic",f) for _,k,d,f in ranked[uid] if d in members}
             for other, reason in nearby.get(did, [])[:8]:
-                peers = members[other]
-                peer = next((k for k in peers if k.partition(".")[0] == uid.partition(".")[0]), peers[0])
+                peers=members[other]
+                peer=next((k for k in peers if k.partition(".")[0]==uid.partition(".")[0]),peers[0])
+                pairs.setdefault(other,(peer,reason,[reason]))
+            row["mqtt_seq"]=sample(did,episode,stop)
+            for other,(peer,reason,basis) in pairs.items():
                 events = self.changes.get((row["segment"], peer), [])
                 pos = bisect_left(events, (start, episode["seq"] or 0))
                 change = events[pos] if pos < len(events) and events[pos] < (stop, episode.get("end_seq", 2**63)) else None
                 reports = self.reports.get(peer, [])
                 i = bisect_right(reports, start)
                 update = reports[i] if i < len(reports) and reports[i] < stop else None
-                candidates.append(dict(peer=peer, reason=reason, change_seq=change[1] if change else None,
+                mqtt=sample(other,episode,stop)
+                candidates.append(dict(peer=peer, reason=reason, basis=basis, peer_mqtt_seq=mqtt,
+                                       change_seq=change[1] if change else None,
                                        report_at=update, activity=bool(change or update)))
             if candidates:
-                candidates.sort(key=lambda c:(c["reason"] != "owner", not c["activity"]))
+                candidates.sort(key=lambda c:(c["reason"] != "owner", not bool(c["peer_mqtt_seq"]),not c["activity"]))
                 row.update(candidates[0])
             out.append(row)
         if len(out) > 500:
@@ -377,6 +410,9 @@ class History:
                           "restored" if obj(state.get("attributes")).get("restored") else
                           state.get("state") if state.get("state") in ("unavailable","unknown") else "known")
                 ch = dict(entity_id=uid, property=prop, status=status)
+                baseline=obj(self.baseline.get("baseline")).get(uid)
+                if isinstance(baseline,dict):
+                    ch["rhythm"]=baseline
                 if uid in signals:
                     info = signals[uid]
                     ch.update(evidence=info["evidence"], flags=list(info["flags"]), changes=info["changes"],
@@ -456,6 +492,8 @@ class History:
         if any(obj(v).get("partial") for v in self.catalog.values()):
             limited.add("inventory")
         return dict(profiles=profiles, roster=roster, episodes=episodes, clusters=groups,
+                    automatic=list(self.automatic),baseline_at=self.baseline.get("at"),
+                    selected=self.baseline.get("active",[]),suspects=self.baseline.get("issues",[]),
                     feedback=commands, bridge=self.bridge, messages=list(self.messages),
                     server=sorted(self.service,key=lambda r:r["at"]), repairs=self.last.get("repairs",[]),
                     sources=scope, missing=missing, limits=sorted(limited),
