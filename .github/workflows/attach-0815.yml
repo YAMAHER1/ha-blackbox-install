@@ -2,7 +2,7 @@ name: Attach verified BlackBox 0.8.15 downloads
 on:
   push:
     branches: ['downloads/v0.8.15']
-    paths: ['downloads/*']
+    paths: ['downloads/*', '.github/workflows/attach-0815.yml']
 permissions:
   contents: write
 jobs:
@@ -15,11 +15,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/tags/v0.8.15 --jq .object.sha)" = 836434b0d94177c36f6291a96b6a688bb080476a
-          test "$(gh api repos/$GITHUB_REPOSITORY/releases/492562401 --jq '[.tag_name,.draft] | @tsv')" = "$(printf 'v0.8.15\ttrue')"
+          gh api repos/$GITHUB_REPOSITORY/releases/492562401 | jq -e '.tag_name == "v0.8.15" and .draft == true'
           for file in HA-BlackBox-0.8.15.zip BlackBox-reader.pyz SHA256SUMS-0.8.15.txt; do
-            gh api "repos/$GITHUB_REPOSITORY/contents/downloads/$file?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw+json" > "$file"
+            echo "Checking $file"
+            gh api "repos/$GITHUB_REPOSITORY/contents/downloads/$file?ref=$GITHUB_SHA" | jq -er .content | base64 --decode > "$file"
           done
           echo "c6b305923ccb3a823e14c20b2c9b160ef7a98cba6d8c3a171a0e90f7eb69bb92  BlackBox-reader.pyz" | sha256sum --check
           echo "a8a0b681dcb63036e10ced26caa55e8f23b09a077156560f12e1d8b8e041597a  HA-BlackBox-0.8.15.zip" | sha256sum --check
