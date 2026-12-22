@@ -1,0 +1,28 @@
+name: Attach verified BlackBox 0.9.1 downloads
+on:
+  push:
+    branches: ['downloads/v0.9.1']
+    paths: ['downloads/*', '.github/workflows/attach-091.yml']
+permissions:
+  contents: write
+jobs:
+  attach:
+    if: github.repository == 'YAMAHER1/ha-blackbox-install'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check release, compare file digests and attach to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/tags/v0.9.1 --jq .object.sha)" = bdc9eb59bffa238ae672ac1d5c0d70231b2ee93a
+          gh api repos/$GITHUB_REPOSITORY/releases/492919105 | jq -e '.tag_name == "v0.9.1" and .draft == true'
+          for file in HA-BlackBox-0.9.1.zip BlackBox-reader.pyz SHA256SUMS-0.9.1.txt; do
+            echo "Checking $file"
+            gh api "repos/$GITHUB_REPOSITORY/contents/downloads/$file?ref=$GITHUB_SHA" | jq -er .content | base64 --decode > "$file"
+          done
+          echo "2ce36b62bd32906cb95ccf9077eb48c35a6845fd2bf841644fd45f2c3527e67a  BlackBox-reader.pyz" | sha256sum --check
+          echo "40dd6a4ccba23d15467fd24892632b9311eb453ec6cc76948618f793b5f39e30  HA-BlackBox-0.9.1.zip" | sha256sum --check
+          echo "b0b56a08b4adb64d7ce20376f331fbd969fc427912b638561c6416d816250e89  SHA256SUMS-0.9.1.txt" | sha256sum --check
+          gh release upload v0.9.1 HA-BlackBox-0.9.1.zip BlackBox-reader.pyz SHA256SUMS-0.9.1.txt --repo "$GITHUB_REPOSITORY"
