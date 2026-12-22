@@ -164,6 +164,12 @@ class Timing:
         mode=node.get("mode","single")
         scope=self.scope[name]=dict(supported=0,unsupported=0,disabled=0,
                                     mode=mode if mode in ("single","restart","parallel","queued") else "unknown")
+        maximum=node.get("max",10)
+        if isinstance(maximum,str) and maximum.isdigit() and len(maximum)<=5:
+            maximum=int(maximum)
+        scope["capacity"]=1 if mode=="single" else maximum if mode in ("queued","parallel") and type(maximum) is int and maximum>0 else None
+        scope["initial"]=value(self.states.get(name))
+        scope["transitions"]=[]
         conditions=node.get("conditions",node.get("condition",[]))
         for index,tr in enumerate(items(node.get("triggers",node.get("trigger")))):
             if self.expanded>=4000 or index>=128:
@@ -246,12 +252,19 @@ class Timing:
         name=spec["name"]
         state=value(self.states.get(name))
         if state=="off":
+            self.counts["disabled_at_trigger"]+=1
             return
         if len(self.rows)>=1500:
             self.limited=True
             return
         row=dict(source=name,trigger=spec["index"],kind=spec["kind"],due=t,trigger_seq=seq,
                  segment=self.segment,enabled=state=="on")
+        observed=self.states.get(name)
+        attrs=observed.get("attributes") if isinstance(observed,dict) else None
+        current=attrs.get("current") if isinstance(attrs,dict) else None
+        cap=self.scope.get(name,{}).get("capacity")
+        if type(current) is int and current>=0:
+            row.update(running=current,at_capacity=bool(cap and current>=cap))
         if spec.get("simple"):
             row["simple"]=True
         self.rows.append(row)
@@ -307,6 +320,24 @@ class Timing:
         if not isinstance(data,dict):
             return
         uid=data.get("entity_id")
+        # A HA reload tears down in-memory 'for' timers. Without a target
+        # the previous trigger definition can no longer be replayed reliably.
+        reload_event = kind=="automation_reloaded"
+        new=data.get("new_state")
+        disabled=(kind=="state_changed" and isinstance(uid,str) and uid.startswith("automation.")
+                  and (not isinstance(new,dict) or new.get("state")!="on"))
+        if kind=="state_changed" and isinstance(uid,str) and uid in self.scope and value(data.get("old_state"))!=value(new):
+            history=self.scope[uid]["transitions"]
+            if len(history)<64:
+                history.append(dict(at=t,seq=seq,state=value(new)))
+            else:
+                self.limited=True
+        if reload_event or disabled:
+            targets=[uid] if isinstance(uid,str) else uid if isinstance(uid,list) else []
+            for key in list(self.pending):
+                if not targets or key[0] in targets:
+                    del self.pending[key]
+                    self.cancelled["reload" if reload_event else "disabled_or_removed"]+=1
         if not isinstance(uid,str):
             return
         ctx=body.get("context")
@@ -353,6 +384,9 @@ class Timing:
                 if any(tr.get(k) is not None and v not in items(tr[k]) for k,v in (("from",a),("to",b))):
                     continue
             if spec["delay"]:
+                if value(self.states.get(spec["name"]))=="off":
+                    self.counts["disabled_at_trigger"]+=1
+                    continue
                 if key not in self.pending:
                     self.pending[key]=(t+spec["delay"],spec,seq,ctx.get("id"))
             else:
@@ -365,6 +399,8 @@ class Timing:
                     self.outcome(row,"edge")
                 elif not row["enabled"] or self.changed or row["condition"] is None:
                     self.outcome(row,"uncertain")
+                elif row.get("at_capacity"):
+                    self.outcome(row,"capacity_observed")
                 elif row["kind"]=="mqtt_action":
                     self.outcome(row,"uncertain")
                 else:

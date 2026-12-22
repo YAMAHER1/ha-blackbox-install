@@ -115,10 +115,31 @@ def files(root):
 SOURCES={
  "states":"get_states","entities":"config/entity_registry/list","devices":"config/device_registry/list",
  "areas":"config/area_registry/list","integrations":"config_entries/get","core":"get_config",
- "zigbee":"zha/devices","errors":"system_log/list","services":"get_services"}
-WATCH=("entity_registry_updated","device_registry_updated","automation_reloaded","script_reloaded","scene_reloaded","config_entry_discovered","area_registry_updated")
+ "zigbee":"zha/devices","errors":"system_log/list","services":"get_services",
+ "floors":"config/floor_registry/list","labels":"config/label_registry/list",
+ "repairs":"repairs/list_issues","zha_groups":"zha/groups"}
+WATCH=("entity_registry_updated","device_registry_updated","automation_reloaded","script_reloaded","scene_reloaded","config_entry_discovered","area_registry_updated","floor_registry_updated","label_registry_updated","repairs_issue_registry_updated")
 
 def project(src,rows):
+    if src in ("labels","floors","repairs","zha_groups"):
+        if __package__:
+            from .telemetry import rows as records, fields
+        else:
+            from telemetry import rows as records, fields
+        keys={"floors":"floor_id name level", "labels":"label_id name",
+              "repairs":"domain severity is_fixable is_persistent ignored ignored_version created translation_key breaks_in_ha_version",
+              "zha_groups":"group_id name"}[src]
+        if isinstance(rows,dict):
+            rows=rows.get("issues" if src=="repairs" else "groups")
+        if not isinstance(rows,list):
+            raise ValueError()
+        result=[]
+        for row in records(rows,2048):
+            item=fields(row,keys)
+            if src=="zha_groups":
+                item["members"]=[{**fields(x,"ieee endpoint_id"),**fields(x.get("device"),"ieee device_reg_id")} for x in records(row.get("members"))]
+            result.append(item)
+        return result
     if src=="services":
         if not isinstance(rows,dict):
             return []
@@ -129,7 +150,11 @@ def project(src,rows):
     if src=="core":
         return scrub({k:v for k,v in rows.items() if k in ("version","components","time_zone","unit_system","state","safe_mode")})
     if src=="zigbee":
-        return scrub([{k:v for k,v in x.items() if k in ("ieee","nwk","manufacturer","model","name","quirk_applied","quirk_class","power_source","lqi","rssi","last_seen","available","device_type","active_coordinator","neighbors","routes","device_reg_id","area_id","user_given_name")} for x in rows])
+        if __package__:
+            from .telemetry import zha_structure
+        else:
+            from telemetry import zha_structure
+        return [{**scrub({k:v for k,v in x.items() if k in ("ieee","nwk","manufacturer","model","name","quirk_applied","quirk_class","power_source","lqi","rssi","last_seen","available","device_type","active_coordinator","neighbors","routes","device_reg_id","area_id","user_given_name")}), **zha_structure(x)} for x in rows if isinstance(x,dict)]
     return scrub(rows)
 
 async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
@@ -144,7 +169,7 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
         unavailable={}
         times={}
         for src,cmd in SOURCES.items():
-            if src=="zigbee" and getattr(getattr(rec,"radio",None),"source",None)=="absent":
+            if src in ("zigbee","zha_groups") and getattr(getattr(rec,"radio",None),"source",None)=="absent":
                 continue
             number+=1
             future=replies[number]=asyncio.get_running_loop().create_future()
@@ -189,6 +214,13 @@ async def watch(rec,ws,replies,dirty,devices,root=Path("/config")):
         try:
             bridge=getattr(rec,"bridge",None)
             base=bridge.base if bridge else ""
+            opts=getattr(getattr(rec,"store",None),"options",{})
+            flags={k:bool(opts.get(k)) for k in ("trace_capture","z2m_nodes","z2m_inventory")}
+            flags.update(bridge=bool(base),entry_stream=getattr(rec,"entry_stream",None))
+            snapshots["collection"]=dump(flags)
+            if hasattr(bridge,"catalog"):
+                snapshots["z2m_inventory"]=dump(bridge.catalog if base and opts.get("z2m_inventory") else {})
+                snapshots["z2m_info"]=dump(bridge.info_snapshot if base else {})
             rows=await asyncio.to_thread(from_snapshot,snapshots,unavailable,base)
             if base:
                 sample=next((m.get("lqi") for m in rows if m["key"]=="zigbee2mqtt"),None)

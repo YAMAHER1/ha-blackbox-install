@@ -131,6 +131,7 @@ class Evidence:
     def __init__(self):
         self.nodes={}
         self.last={}
+        self.health_stamps={}
         self.segment=0
         self.limited=False
         self.parents={}
@@ -172,6 +173,16 @@ class Evidence:
             return
         if b.get("nodes_partial"):
             self.limited=True
+        stamp=b.get("response_time")
+        if type(stamp) in (int,float) and 1e12<=stamp<=1e14 and b.get("retained") is False:
+            if base not in self.health_stamps and len(self.health_stamps)>=128:
+                self.limited=True
+                return
+            stamps=self.health_stamps.setdefault(base,[])
+            if stamp in stamps:
+                return
+            stamps.append(stamp)
+            del stamps[:-64]
         for row in rows[:512]:
             key=row.get("address") if isinstance(row,dict) else None
             if not isinstance(key,str) or not IEEE.fullmatch(key):
@@ -193,14 +204,18 @@ class Evidence:
             uptime=b.get("uptime_sec")
             if type(uptime) not in (int,float):
                 uptime=None
-            item.update(received=t,reported_ms=stamp,latest=values,delta=None)
+            mode=b.get("reset_on_check")
+            mode=mode if type(mode) is bool else None
+            item.update(received=t,reported_ms=stamp,latest=values,delta=None,
+                        reset_on_check=mode,interval=values if mode is True else None)
             item["reports"]+=1
             prev=self.last.get(index)
             if prev:
-                ts,u,old=prev
+                ts,u,old,prior_mode=prev
                 if ((uptime is not None and u is not None and uptime<u) or
-                        any(values[k]<old[k] for k in old.keys() & values.keys())):
+                        (mode is False and prior_mode is False and
+                         any(values[k]<old[k] for k in old.keys() & values.keys()))):
                     item["resets"]+=1
-                elif stamp and ts and stamp>ts:
+                elif mode is False and prior_mode is False and stamp and ts and stamp>ts:
                     item["delta"]={k:values[k]-old[k] for k in old.keys() & values.keys()}
-            self.last[index]=(stamp,uptime,values)
+            self.last[index]=(stamp,uptime,values,mode)

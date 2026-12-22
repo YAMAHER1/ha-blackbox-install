@@ -138,6 +138,15 @@ class TraceSampler:
                 if data and self.seen.get(data["run"])!=(data["outcome"],data["finish"],data["last_step"]):
                     rows.append((data,raw["item_id"],raw["run_id"]))
         rows.sort(key=lambda r:(r[0]["error"],r[0]["finish"] or r[0]["start"]),reverse=True)
+        # Sample distinct rules before taking repeat runs in each priority class.
+        # An error from a quieter rule must survive a burst of identical failures.
+        rank={}
+        def priority(record):
+            data=record[0]
+            key=(data["error"],data["rule"])
+            rank[key]=rank.get(key,0)+1
+            return (not data["error"],rank[key],data["outcome"]=="running")
+        rows.sort(key=priority)
         skipped=max(0,len(rows)-128)
         records=[]
         budget=4

@@ -5,11 +5,11 @@ import json
 from collections import Counter,defaultdict
 import yaml
 if __package__:
-    from . import diagnosis
+    from . import diagnosis, insights
     from .scenarios import inspect_rule
     from .observation import Evidence
 else:
-    import diagnosis
+    import diagnosis, insights
     from scenarios import inspect_rule
     from observation import Evidence
 if __package__:
@@ -141,6 +141,7 @@ class Audit:
         self.bridge={}
         self.recurrence=Recurrence()
         self.review=Review()
+        self.history=insights.History()
         self.findings=Findings()
         self.timing=None
         self.options={}
@@ -149,9 +150,10 @@ class Audit:
         self.last_state_snapshot=None
 
     def snapshot(self,t,src,obj):
+        self.history.snapshot(t,src,obj)
         self.review.snapshot(t,src,obj)
         self.findings.snapshot(t,src,obj)
-        if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml','services'):
+        if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml','services','collection','repairs','labels','floors','zha_groups','z2m_inventory'):
             # Pre-v5 inventories are keyed by anonymous IDs. They remain intact
             # in snapshots, but cannot provide present-day HA entity links.
             if src in ('entities','devices','states','areas','integrations') and (
@@ -170,6 +172,7 @@ class Audit:
     def observe(self,t,kind,body,seq=None,broken=False):
         if broken or kind in BREAKS:self.recurrence.gap()
         if seq is not None:
+            self.history.event(t,kind,body,seq,broken or kind in BREAKS)
             self.evidence.event(t,kind,body,seq,broken or kind in BREAKS)
             self.findings.event(t,seq,kind,body)
             if self.timing:
@@ -227,6 +230,7 @@ class Audit:
             self.missing=body.get("unavailable") or {}
 
     def prepare(self,initial=None,start=None,check=lambda:None):
+        self.history.begin(initial,start)
         self.updated={s['entity_id']:s for s in self.src.get('states',[]) if isinstance(s,dict) and s.get('entity_id')}
 
         self.registry={r['entity_id']:r for r in self.src.get('entities',[]) if r.get('entity_id')}

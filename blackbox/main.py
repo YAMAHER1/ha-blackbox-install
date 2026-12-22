@@ -455,11 +455,26 @@ class Recorder:
                             self.connected_since=time.time()
                             self.observing_since=None
                             self.emit("connected",{})
+                            self.entry_stream=None
+                            await ws.send_json(dict(id=90,type="config_entries/subscribe"))
                             worker=asyncio.create_task(watch(self,ws,replies,dirty,devices))
                             def finished(task):
                                 if not task.cancelled() and task.exception() is not None:
                                     asyncio.create_task(ws.close())
                             worker.add_done_callback(finished)
+                    elif msg.get("id")==90:
+                        if msg["type"]=="result":
+                            self.entry_stream=bool(msg.get("success"))
+                        elif msg["type"]=="event":
+                            events=msg.get("event")
+                            for item in (events[:2048] if isinstance(events,list) else [events]):
+                                if not isinstance(item,dict) or item.get("type") is None:
+                                    continue
+                                entry=item.get("entry")
+                                if not isinstance(entry,dict) or not entry.get("entry_id"):
+                                    continue
+                                self.emit("integration_status", {k:entry[k] for k in ("entry_id","domain","state","disabled_by")
+                                          if isinstance(entry.get(k),str) and len(entry[k])<=128})
                     elif msg["type"]=="result" and msg.get("id") in replies:
                         future=replies[msg["id"]]
                         if not future.done():
@@ -483,7 +498,7 @@ class Recorder:
                                     self.radio.sensor_report({"entity_id":obj,"state":(data.get("new_state") or {}).get("state")})
                                 if isinstance(obj,str) and obj in devices:
                                     body["device"]=devices[obj]
-                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch","z2m_gesture"}:
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch","z2m_gesture","integration_status","z2m_inventory","z2m_device","mqtt_history","collection_status"}:
                                 kind="ha:"+kind
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):

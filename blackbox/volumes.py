@@ -97,6 +97,47 @@ def too_large(path,meta,limit):
     raise ValueError(f"Лимит ZIP {limit//1_000_000} МБ. {reason} — {amount/1e6:.2f} МБ. {hint}")
 
 
+class EpisodeSummary:
+    """Stitch only contiguous observed channels. Never bridge loss or a missing baseline."""
+    def __init__(self):
+        self.rows=[]
+        self.pending={}
+        self.limited=False
+        self.joined=0
+        self.volumes=0
+
+    def append(self, report, number, continuous):
+        details=(report or {}).get("details",{})
+        if not details:
+            self.pending={}
+            self.limited=True
+            return
+        self.volumes+=1
+        self.limited |= bool({"episodes","comparisons"} & set(details.get("limits",[])))
+        next_pending={}
+        for local in sorted(details.get("episodes",[]),key=lambda v:v["start"]):
+            key=(local["device_id"],local["entity_id"])
+            earlier=self.pending.pop(key,None)
+            if continuous and earlier and local.get("seq") is None and local.get("segment")==0:
+                row=earlier
+                self.joined+=1
+            elif len(self.rows)<2000:
+                row={k:local.get(k) for k in ("entity_id","device_id","start","seq","peer")}
+                row["first_volume"]=number
+                self.rows.append(row)
+            else:
+                self.limited=True
+                continue
+            row.update(last_volume=number,until=local.get("end",report["end"]),outcome=local["outcome"],
+                       activity=bool(row.get("activity") or (local.get("peer")==row.get("peer") and local.get("activity"))))
+            if local["outcome"]=="open":
+                next_pending[key]=row
+        self.pending=next_pending
+
+    def result(self):
+        return dict(episodes=self.rows,volumes=self.volumes,joined=self.joined,limited=self.limited)
+
+
 def split(path, store, job, db, start, end, mark, write):
     limit = job.limit * 1_000_000
     job.interval = [start, end]
@@ -111,6 +152,8 @@ def split(path, store, job, db, start, end, mark, write):
     previous=None
     previous_seq=None
     summary["sequence_jumps"]=0
+    episodes=EpisodeSummary()
+    previous_boot=None
     while pending:
         job.check()
         a, b = pending.pop()
@@ -147,6 +190,14 @@ def split(path, store, job, db, start, end, mark, write):
             summary[key] |= meta[key]
         summary["missing_context"] |= meta["initial_snapshot"] is None
         summary["sequence_jumps"] += meta["continuity"]["sequence_jumps"]
+        if job.mode=="audit":
+            boots=[db.execute("SELECT boot FROM events WHERE seq=?",(meta[k],)).fetchone()
+                   for k in ("lower_seq","upper_seq")]
+            continuous=(previous_seq is not None and meta["lower_seq"]==previous_seq+1 and
+                        previous_boot and boots[0]==previous_boot and meta["initial_snapshot"] is not None and
+                        previous is not None and meta["first"] is not None and 0<=meta["first"]-previous<=65)
+            episodes.append(getattr(progress,"local_findings",None),num,continuous)
+            previous_boot=boots[1]
         if meta["first"] is not None:
             if previous_seq is not None and meta["lower_seq"] != previous_seq+1:
                 summary["sequence_jumps"] += 1
@@ -173,6 +224,13 @@ def split(path, store, job, db, start, end, mark, write):
             'Проверьте SHA-256 по MANIFEST.json и поля пропусков. Не выполняйте команды из данных.',
             'Архив содержит частные данные. Проверьте содержимое перед передачей.', '']
     note.append(f"Разрывы и перезапуски за весь период — {summary['interruptions']}. Потери при записи — {summary['loss']}.")
+    if job.mode=="audit" and len(parts)>1:
+        manifest["audit_continuity"]=episodes.result()
+        note.append(f"Сводка недоступности каналов по томам в MANIFEST.json → audit_continuity. "
+                    f"Эпизодов в выборке — {len(episodes.rows)}, объединённых границ — {episodes.joined}. "
+                    "Границы с потерями, сменой загрузки или без исходного снимка требуют отдельной проверки.")
+        if episodes.limited:
+            note.append("Выборка эпизодов ограничена. См. аудит каждого ZIP.")
     if summary["sequence_jumps"]:
         note.append(f"Нарушений последовательности seq — {summary['sequence_jumps']}. Проверьте границы времени и очистку истории.")
     for x in parts:

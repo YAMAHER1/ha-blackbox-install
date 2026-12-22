@@ -326,12 +326,27 @@ def panel(rec,peer="172.30.32.2",options=None):
         form=await req.post()
         cmd=form.get("action")
         expire()
+        if cmd=="recent_messages":
+            try:
+                items=await rec.bridge.recent(form.get("address"),os.environ.get("SUPERVISOR_TOKEN"),
+                                              "ws://supervisor/core/websocket")
+            except RuntimeError:
+                raise web.HTTPConflict(text="Подождите 10 секунд перед повтором.")
+            except (ValueError,TimeoutError,ClientError,OSError,TypeError,AttributeError,RecursionError):
+                raise web.HTTPConflict(text="История недоступна. Проверьте снимок реестра, MQTT и доступ к API HA.")
+            return web.json_response({"items":items})
+        if cmd=="monitor_device":
+            try:
+                rec.bridge.monitor_device(form.get("address"), int(form.get("minutes","-1")))
+            except (TypeError,ValueError,RuntimeError):
+                raise web.HTTPConflict(text="Проверьте реестр моста, выбранное устройство и состояние запроса карты.")
+            return web.json_response({"ok":True})
         if cmd=="diagnostic_setting":
             key=form.get("key")
             value=form.get("value")
             if not isinstance(key,str) or not isinstance(value,str):
                 raise web.HTTPBadRequest(text="Не указаны параметр и значение.")
-            if key in ("trace_capture","z2m_nodes"):
+            if key in ("trace_capture","z2m_nodes","z2m_inventory"):
                 if value not in ("true","false"):
                     raise web.HTTPBadRequest(text="Недопустимое положение переключателя.")
                 value=value=="true"

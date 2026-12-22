@@ -1,4 +1,4 @@
-"""Local overrides for the six diagnostic options exposed through HA Ingress."""
+"""Local overrides for diagnostic options exposed through HA Ingress."""
 import json
 import re
 import secrets
@@ -12,7 +12,7 @@ else:
     from vault import atomic
 
 
-DEFAULTS = dict(trace_capture=True, z2m_nodes=False, z2m_buttons="", colocated="",
+DEFAULTS = dict(trace_capture=True, z2m_nodes=False, z2m_inventory=False, feedback="", z2m_buttons="", colocated="",
                 critical_loads="", wifi_channel_entity="")
 
 
@@ -50,6 +50,14 @@ def validate(key, value):
                 raise ValueError("Адрес или тема этой кнопки уже добавлены.")
             addresses.add(address)
             topics.add(name)
+        elif key == "feedback":
+            pair = [s.strip() for s in entry.split("=")]
+            if (len(pair)!=2 or not all(ENTITY.fullmatch(k) for k in pair)
+                    or not pair[0].startswith(("switch.","light.","fan.","input_boolean."))
+                    or not pair[1].startswith("binary_sensor.") or pair[0] in addresses):
+                raise ValueError("Нужна одна связь нагрузки с binary_sensor для каждого выхода.")
+            addresses.add(pair[0])
+            entry = "=".join(pair)
         elif key == "colocated":
             pair = [s.strip() for s in entry.split("+")]
             if len(pair) != 2 or pair[0] == pair[1] or not all(ENTITY.fullmatch(k) for k in pair):
@@ -107,7 +115,7 @@ class Preferences:
             changes[key] = validate(key, value)
         new = {**self.base, **changes}
         diff = {k for k in DEFAULTS if new[k] != self.store.options[k]}
-        if "z2m_buttons" in diff and rec.bridge.scanning():
+        if diff & {"z2m_buttons","z2m_inventory"} and rec.bridge.scanning():
             raise RuntimeError("Дождитесь окончания запроса карты.")
         if "wifi_channel_entity" in diff and (rec.radio.busy or rec.radio.pending):
             raise RuntimeError("Дождитесь окончания измерения радиоэфира.")
@@ -123,8 +131,13 @@ class Preferences:
             rec.radio.set_sensor(new["wifi_channel_entity"])
         if "z2m_nodes" in diff:
             rec.bridge.clear_nodes()
-        if "z2m_buttons" in diff:
+        if "z2m_inventory" in diff:
+            rec.bridge.clear_catalog()
+        if diff & {"z2m_buttons","z2m_inventory"}:
             rec.bridge.reload_buttons()
+        if diff and hasattr(rec,"emit"):
+            rec.emit("collection_status", {k:(new[k] if type(new[k]) is bool else len(new[k].split(",")) if new[k] else 0)
+                                           for k in sorted(diff)})
         return self.public()
 
 
@@ -166,3 +179,18 @@ def choices(store, base):
     return dict(entities=sorted(entities, key=lambda x:x[1].casefold())[:4500],
                 addresses=sorted(buttons.items(), key=lambda x:x[1].casefold())[:512],
                 limited=len(entities)>4500 or len(buttons)>512)
+
+
+def mqtt_device(store, base, address):
+    if __package__:
+        from .archive import read, decode
+    else:
+        from archive import read, decode
+    with closing(read(store)) as db:
+        row = db.execute("SELECT payload FROM versions WHERE source='entities' ORDER BY id DESC LIMIT 1").fetchone()
+        data = decode(row[0]) if row else []
+    matches = {r["device_id"] for r in data if isinstance(r,dict) and ieee_id(r)==address
+               and r["unique_id"].endswith("_"+base) and isinstance(r.get("device_id"),str)}
+    if len(matches)!=1:
+        raise ValueError()
+    return matches.pop()

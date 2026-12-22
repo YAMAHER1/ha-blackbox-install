@@ -370,6 +370,22 @@ def build(a,stats,meta,job):
             card(2,"conflict",pair["entity_id"],"Разные правила дали противоположные команды",
                  f"События {pair['first_seq']} и {pair['second_seq']}, интервал {pair['delta_s']} с.",
                  "Сверить с ожидаемой длительностью импульса.")
+    details=a.history.result(a,stats,meta,loads)
+    for window in stats["execution"]["windows"]:
+        if window.get("status")=="capacity_observed":
+            card(3,"capacity",window["source"],"В момент триггера правило было занято",
+                 f"Последнее значение current в HA — {window['running']}. Рядом нет связанного запуска.",
+                 "Сверить режим, лимит очереди и время завершения предыдущих запусков. Отказ не подтверждён.")
+    for result in details["feedback"]:
+        if result["result"]=="opposite":
+            card(1,"feedback",result["entity_id"],"Датчик показал обратный переход",
+                 f"Команда №{result['command_seq']}, событие №{result['feedback_seq']} у {result['sensor']}.",
+                 "Сверить полярность и задержку датчика, проверить нагрузку на месте.")
+    for load in loads:
+        if load["shared_devices"]:
+            card(2,"common_path",load["entity_id"],"У остановок есть общая зависимость",
+                 "На путях входных сигналов совпадают устройства или шлюзы в реестре HA.",
+                 "Проверить независимость аварийного отключения при потере этого узла.")
     issues.sort(key=lambda row:(row["priority"],"non_numeric_attribute" not in row["checks"],row["key"]))
     unique={}
     for issue in issues:
@@ -381,10 +397,10 @@ def build(a,stats,meta,job):
     issues=list(unique.values())
     counts["impacted"]=sum(1 for k in related if related[k] and states.get(k,{}).get("state") in BAD)
     counts["any_issues"]=len(issues)
-    partial=bool(limited or a.evidence.limited or len(issues)>=2500 or a.links["incomplete_files"] or
+    partial=bool(details["limits"] or limited or a.evidence.limited or len(issues)>=2500 or a.links["incomplete_files"] or
                  stats["execution"]["limited"] or stats["execution"]["config_changed"] or stats["review"]["limited"]
                  or meta.get("loss") or meta.get("interruptions") or meta.get("missing_start") or meta.get("missing_end"))
-    return dict(schema=1,site=a.site,start=meta["start"],end=meta["end"],partial=partial,
+    return dict(schema=1,details=details,site=a.site,start=meta["start"],end=meta["end"],partial=partial,
                 counts=dict(counts),cards=issues,automations=records,devices=pairs,loads=loads,changes=trends,
                 z2m_nodes=nodes,edges=edges,possible_cycles=cycles,linked_commands=observed,
                 additional_unavailable=sorted(k for k,v in states.items() if k.startswith("automation.") and
@@ -399,6 +415,12 @@ def introduction(report):
            f"Со связанными шагами трасс {c['linked_steps']} из {c['launches']} запусков.",
            "Без срабатывания невозможно подтвердить результат. Проверки по YAML и модели не управляют домом.",
            "Подробности в activity.json → diagnosis, сценарии в dependencies.json → objects → model."]
+    extra=report.get("details",{})
+    if extra:
+        lines.extend([f"Паспортов Zigbee {len(extra['profiles'])}. Эпизодов недоступности каналов {len(extra['episodes'])}. "
+                      f"Команд с назначенным датчиком обратной связи {len(extra['feedback'])}.",
+                      "Для разбора отказов откройте activity.json → diagnosis → details. Отсутствие наблюдений не доказывает исправность.",
+                      "Недостающие источники — "+(", ".join(extra["missing"]) or "не выявлены среди проверяемых")+"."])
     if report["partial"]:
         lines.append("Есть ограничения записи, анализа или изменения конфигурации. Проверить границы.")
     for x in report["cards"][:20]:
