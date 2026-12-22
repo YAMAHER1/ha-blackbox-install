@@ -198,6 +198,20 @@ class Radio:
                                wifi_source="manual") if int(channel) else {})
         self.due = time.monotonic() + 60 * interval if interval else None
 
+    def set_sensor(self,uid):
+        # Keep the existing sampling schedule and manual fallback. Never start a scan.
+        self.sensor=uid
+        self.detected=None
+        self.previous=None
+        self.last=None
+        previous_due=self.due
+        try:
+            cfg=json.loads(self.path.read_bytes())
+            self._apply(self.interval,cfg["channel"],cfg["width"],cfg["at"])
+        except (OSError,ValueError,TypeError,KeyError):
+            self.wifi={}
+        self.due=previous_due
+
     def configure(self, interval, channel, width):
         if self.busy or self.pending:
             raise RuntimeError()

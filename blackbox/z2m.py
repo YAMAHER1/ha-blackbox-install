@@ -165,6 +165,35 @@ class Bridge:
         self.lqi = None
         self.maps = deque(maxlen=12)
         self.map_error = False
+        self.clear_nodes()
+
+    def clear_nodes(self):
+        self.nodes_since=time.time()
+        self.node_report=None
+        self.node_cached=False
+        self.node_reports=0
+
+    def committed(self,at,row):
+        """Report only committed counters, never carry across an opt-out or base change."""
+        if (at<self.nodes_since or not self.base or not isinstance(row,dict)
+                or row.get("kind")!="health" or not self.rec.store.options.get("z2m_nodes")
+                or row.get("network_ref")!=network_ref(self.base) or not isinstance(row.get("nodes"),list)):
+            return
+        if row.get("retained") is not False:
+            self.node_cached=True
+            return
+        self.node_reports+=1
+        self.node_report=dict(at=at,count=len(row["nodes"]),total=row.get("devices"),
+                              partial=bool(row.get("nodes_partial")),reports=self.node_reports)
+
+    def reload_buttons(self):
+        if self.base:
+            # Refresh only the read-only MQTT connection. Leave saved maps intact.
+            self.state="connecting"
+            self.socket=None
+            self.challenge=None
+            self.invalid.discard("button")
+            self.changed.set()
 
     def maps_since(self, cutoff):
         return [(ts,rows) for ts,rows in self.maps if ts>=cutoff]
@@ -234,7 +263,8 @@ class Bridge:
     def status(self):
         channel = self.latest.get("info",{}).get("channel")
         wifi = self.rec.radio.context()
-        return dict(base=self.base, state=self.state, latest=self.latest, lqi=self.lqi, invalid=sorted(self.invalid),
+        return dict(base=self.base, state=self.state, latest=self.latest,
+                    node_report=self.node_report,node_cached=self.node_cached, lqi=self.lqi, invalid=sorted(self.invalid),
                     can_request=self.can_request(), wait=max(0,int(self.next_request-time.monotonic()+.999)),
                     outcome="timeout" if self.outcome=="waiting" and not self.scanning() else self.outcome,
                     map_error=self.map_error, map_at=self.maps[0][0] if self.maps else None,
@@ -348,8 +378,10 @@ class Bridge:
                     del msg,evt
                     continue
                 try:
+                    capture_nodes=bool(self.rec.store.options.get("z2m_nodes"))
+                    since=self.nodes_since
                     row = await asyncio.to_thread(parse,kind,evt.get("payload"),
-                                                  evt.get("retain"),self.rec.radio.context(),base if opts.get("z2m_nodes") else None)
+                                                  evt.get("retain"),self.rec.radio.context(),base if capture_nodes else None)
                 except (ValueError,TypeError,RecursionError,OverflowError):
                     row = None
                 if self.changed.is_set() or base!=self.base:
@@ -359,6 +391,8 @@ class Bridge:
                     self.invalid.add(kind)
                     self.latest.pop(kind,None)
                     continue
+                if since!=self.nodes_since and kind=="health":
+                    row=clean(row)
                 self.invalid.discard(kind)
                 self.latest[kind] = dict(clean(row),received=time.time())
                 self.record(row)

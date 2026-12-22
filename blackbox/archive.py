@@ -76,7 +76,7 @@ def assemble(path,store,mark,hours,job):
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.9.0",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.9.1",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -162,8 +162,8 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
                 add("snapshots",t,dict(source=src,observed=t,key=key,value=val))
         if audit:
             audit.site=getattr(store,"site",None)
-            audit.options=getattr(store,"options",{})
-            audit.findings.trace_enabled=getattr(store,"options",{}).get("trace_capture",True)
+            audit.options=dict(getattr(store,"options",{}))
+            audit.findings.trace_enabled=audit.options.get("trace_capture",True)
             audit.prepare(states,start,job.check)
         job.phase="Запись событий"
         continuity = meta["continuity"] = dict(clock_reversals=0, pauses_over_65s=0,

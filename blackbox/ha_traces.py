@@ -92,6 +92,36 @@ class TraceSampler:
         self.seen=OrderedDict()
         self.status={"state":"waiting" if enabled else "disabled"}
         self.enabled=enabled
+        self.changed=asyncio.Event()
+        self.generation=0
+
+    def configure(self,enabled):
+        if enabled==self.enabled:
+            return
+        self.generation+=1
+        self.enabled=enabled
+        self.status={"state":"waiting" if enabled else "disabled"}
+        self.changed.set()
+
+    async def serve(self,token,url):
+        """One cancellable reader, including when HA starts with traces disabled."""
+        while not self.rec.stop:
+            self.changed.clear()
+            if not self.enabled:
+                await self.changed.wait()
+                continue
+            worker=asyncio.create_task(self.run(token,url))
+            signal=asyncio.create_task(self.changed.wait())
+            try:
+                await asyncio.wait((worker,signal),return_when=asyncio.FIRST_COMPLETED)
+                if worker.done() and not self.changed.is_set():
+                    worker.result()
+                    return
+            finally:
+                worker.cancel()
+                signal.cancel()
+                await asyncio.gather(worker,signal,return_exceptions=True)
+
 
     async def sample(self,ask,now):
         rows=[]
@@ -148,8 +178,9 @@ class TraceSampler:
     async def run(self,token,url):
         if not self.enabled:
             return
+        generation=self.generation
         async with ClientSession() as session:
-            while not self.rec.stop:
+            while not self.rec.stop and self.enabled and generation==self.generation:
                 if not self.rec.online or self.rec.failed or self.rec.q.qsize()>500:
                     await asyncio.sleep(5)
                     continue
@@ -157,6 +188,8 @@ class TraceSampler:
                     batch=await asyncio.wait_for(self.poll(session,token,url),25)
                 except Exception:
                     batch=dict(format=4,state="read_error",records=[],skipped=0)
+                if not self.enabled or generation!=self.generation:
+                    return
                 if self.rec.online and not self.rec.stop and self.rec.q.qsize()<=500 and self.rec.emit("trace_batch",batch):
                     for row in batch["records"]:
                         self.seen[row["run"]]=(row["outcome"],row["finish"],row["last_step"])

@@ -73,10 +73,6 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #rf select{width:100%;margin-top:5px}.rfTable{max-height:340px;overflow:auto;min-width:0}
 .rfTable table{border-collapse:collapse;font-size:13px;width:100%}.rfTable :is(th,td){text-align:left;padding:7px;border-bottom:1px solid var(--line);white-space:nowrap}.rfTable th{position:sticky;top:0;background:var(--card)}
 @media(max-width:720px){#rfPlot{grid-template-columns:repeat(8,minmax(0,1fr))}#rf .rfFields{grid-template-columns:1fr}}
-#fieldTest .fieldTime{font-variant-numeric:tabular-nums;font-weight:650;color:var(--accent)}
-#fieldTest progress{display:block;width:100%;height:8px;accent-color:var(--accent);margin:12px 0}
-#fieldTest p{margin:8px 0}
-#fieldTest .row{gap:10px}
 #findings{border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;background:var(--soft)}
 #findings p{margin:8px 0}
 #findings .stats{grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px}
@@ -92,30 +88,90 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #focusCards p{margin:0}#focusCards small{font-size:13px}
 #findings details,#watchBox{margin:10px 0}
 #findings details>div{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+#period{width:100%;text-overflow:ellipsis}
+#periodBox{grid-template-columns:minmax(0,1fr)}
 #watchBox input,#watchBox select{display:block;width:100%;margin-top:5px}
 #watchBox .grid,#watchBox .row{margin:12px 0}
 #compareResult{white-space:pre-line}
 #focusCards .tag{font-size:12px}
+#diagnostics,#diagnostics details[open],.prefBlock{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+#diagnostics summary{font-weight:600;color:var(--accent);padding:10px 0}
+#diagnostics .switchRow{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+#diagnostics .switchRow+small{margin-top:-8px}
+#diagnostics [role=switch]{appearance:none;flex:none;width:46px;height:26px;margin:0;padding:3px;border:0;border-radius:20px;background:#627787;cursor:pointer}
+#diagnostics [role=switch]::before{content:"";display:block;width:20px;height:20px;background:white;border-radius:50%}
+#diagnostics [role=switch]:checked{background:#008378}
+#diagnostics [role=switch]:checked::before{transform:translateX(20px)}
+#diagnostics [role=switch]:disabled{opacity:.55}
+#diagnostics input[list]{display:block;margin-top:5px;width:100%}
+.prefBlock,#prefMore{border-top:1px solid var(--line);padding-top:12px}
+#prefMore[open]>*:not(summary){margin-top:10px}
+#periodBox small:empty{display:none}
+#limit{display:block;width:100%;margin-top:5px}
+#prefMore{padding-top:0}
+.prefBlock>div:empty{display:none}
+.prefBlock>button,#goBridge{justify-self:start}
+.prefBlock .row+.row{margin-top:8px}
+.prefBlock .prefEntry{display:grid;grid-template-columns:minmax(0,1fr) auto;font-size:14px}
+#prefResult{color:var(--accent);font-weight:600}
+#prefWarning{background:#fff0dd;color:#883a17;padding:10px;border-radius:8px}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.9.0</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.9.1</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
-<section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
-<section id="fieldTest">
-<div class="row"><h2>Диагностика за час</h2><span id="hourTime" class="fieldTime"></span></div>
-<progress id="hourMeter" max="3600" value="0" aria-label="Время после первого снимка состояний"></progress>
-<p id="hourGuide">Ожидание первого снимка состояний.</p>
+<section id="diagnostics">
+<div class="row"><h2>Настройки диагностики</h2><span id="prefBadge" class="tag">Загрузка…</span></div>
+<label class="switchRow"><strong>Счётчики Zigbee2MQTT</strong><input id="z2m_nodes" type="checkbox" role="switch" aria-describedby="nodeNote" disabled></label>
+<small id="nodeNote">По каждому устройству отдельно. Адреса и счётчики попадают в локальный журнал и аудит.</small>
+<button id="goBridge" hidden>Подключить Zigbee2MQTT</button>
+<label class="switchRow"><strong>Трассы автоматизаций HA</strong><input id="trace_capture" type="checkbox" role="switch" aria-describedby="traceStatus" disabled></label>
 <small id="traceStatus"></small>
-<details id="watchBox"><summary>Наблюдать до события</summary>
-<small>Только чтение. Окно остаётся в обычном журнале, без защиты от ротации. Можно закрыть панель. При перезапуске приложения ожидание сбросится.</small>
-<div class="grid"><label>Событие<select id="goalKind"><option value="cycle">Цикл OFF → ON → OFF</option><option value="loss">Три потери доступности</option><option value="launch">Запуск автоматизации</option></select></label>
-<label>Срок<select id="goalHours"><option value="1">1 час</option><option value="6">6 часов</option><option value="12">12 часов</option><option value="24">24 часа</option><option value="48">48 часов</option><option value="72">72 часа</option></select></label></div>
-<label>Идентификатор HA<input id="goalUid" placeholder="switch.pump" maxlength="160" spellcheck="false" autocapitalize="off"></label>
-<div class="row"><button id="goalStart">Начать наблюдение</button><button id="goalStop" hidden>Снять наблюдение</button><button id="goalAudit" hidden>Аудит этого окна</button></div><small id="goalInfo"></small></details>
-<div class="row"><small id="hourSources"></small><button id="hourAudit" disabled>Аудит за последний час</button></div>
+<small id="prefWarning" role="alert" hidden>Часть настроек не удалось прочитать. Проверьте действующие значения.</small>
+<details id="prefMore"><summary>Устройства, кнопки и канал Wi-Fi</summary>
+<div class="row"><small id="pickStatus"></small><button id="pickRefresh">Обновить список</button></div>
+<datalist id="entityChoices"></datalist><datalist id="sensorChoices"></datalist><datalist id="addressChoices"></datalist>
+<div class="prefBlock">
+<h3>Установлены рядом</h3>
+<small>Выберите две сущности разных устройств. Аудит учтёт соседство при сравнении потерь связи. До 64 пар.</small>
+<div id="list_colocated"></div>
+<div class="grid"><label>Первое устройство<input id="pairA" list="entityChoices" placeholder="switch.lamp" maxlength="160" autocapitalize="off" spellcheck="false"></label>
+<label>Второе устройство<input id="pairB" list="entityChoices" placeholder="switch.tree" maxlength="160" autocapitalize="off" spellcheck="false"></label></div>
+<button id="addPair">Добавить пару</button>
+</div>
+<div class="prefBlock">
+<h3>Критичные нагрузки</h3>
+<small>До 64 сущностей для проверки в аудите. BlackBox не управляет нагрузками и не заменяет аварийную защиту.</small>
+<div id="list_critical_loads"></div>
+<label>Сущность HA<input id="loadUid" list="entityChoices" placeholder="switch.pump" maxlength="160" autocapitalize="off" spellcheck="false"></label>
+<button id="addLoad">Добавить нагрузку</button>
+</div>
+<div class="prefBlock">
+<h3>Кнопки Zigbee2MQTT</h3>
+<small id="buttonNote"></small>
+<small>До 16 кнопок. Проверьте точное имя в Zigbee2MQTT, оно может отличаться от имени в HA. При изменении списка BlackBox обновит подписки MQTT.</small>
+<div id="list_z2m_buttons"></div>
+<div class="grid"><label>IEEE-адрес<input id="buttonAddress" list="addressChoices" maxlength="18" placeholder="0x0011223344556677" autocapitalize="off" spellcheck="false"></label>
+<label>Имя в Zigbee2MQTT<input id="buttonName" placeholder="Кнопка в холле" maxlength="80" autocapitalize="off" spellcheck="false"></label></div>
+<button id="addButton">Добавить кнопку</button>
+</div>
+<div class="prefBlock">
+<h3>Канал Wi-Fi 2,4 ГГц</h3>
+<small id="wifiCurrent"></small>
+<label>Датчик с номером канала от 1 до 13<input id="wifiUid" list="sensorChoices" maxlength="167" placeholder="sensor.wifi_channel" autocapitalize="off" spellcheck="false"></label>
+<div class="row"><button id="saveWifi">Сохранить датчик</button><button id="clearWifi">Вводить вручную</button></div>
+</div>
+<div class="prefBlock"><h3>Настройки из Home Assistant</h3>
+<small id="prefSource"></small>
+<small>Изменения сохраняются в BlackBox сразу и действуют после перезапуска. Возврат к настройкам HA затронет только эти шесть параметров.</small>
+<button id="prefReset" hidden>Вернуть настройки из HA</button>
+<small id="adminSettings"></small></div>
+</details>
+<small id="prefResult" role="status" hidden></small>
 </section>
+<a class="btn" href="#periodBox" style="display:block;margin-bottom:14px">Выбрать период аудита и выгрузки</a>
+<section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
 <section id="rf">
 <div class="row"><h2>Радиоэфир Zigbee</h2><span class="tag" id="rfBadge">Проверяем источник</span></div>
 <p id="rfInfo"></p><div id="rfPlot" hidden></div>
@@ -129,7 +185,7 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <details id="zOptions"><summary id="zTitle">Подключить Zigbee2MQTT</summary>
 <label>Базовая тема MQTT<input id="zBase" type="text" value="zigbee2mqtt" maxlength="128" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
 <small>Обычно zigbee2mqtt. Укажите значение mqtt.base_topic без /bridge. Пароль не нужен. Требуется интеграция MQTT в Home Assistant с доступом к тому же брокеру.</small>
-<small>Чтение bridge/state, bridge/info, bridge/health и bridge/response/networkmap. Сохраняются состояние, канал, время и сводные счётчики. В параметрах приложения можно включить индивидуальные счётчики и добавить точные темы кнопок. Имена и связи из карт хранятся в памяти до перезапуска или отключения. Активный запрос карты требует отдельного подтверждения при каждом запуске.</small>
+<small>Чтение bridge/state, bridge/info, bridge/health и bridge/response/networkmap. Сохраняются состояние, канал, время и сводные счётчики. Счётчики устройств и кнопки доступны в разделе «Настройки диагностики» выше. Имена и связи из карт хранятся в памяти до перезапуска или отключения. Активный запрос карты требует отдельного подтверждения при каждом запуске.</small>
 <div class="row"><button id="zConnect" class="primary">Включить чтение</button><button id="zDisconnect" hidden>Отключить</button></div>
 </details>
 <details id="rfOptions" hidden><summary id="rfTitle">Замеры ZHA и канал Wi-Fi</summary>
@@ -190,20 +246,28 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <section><details><summary><strong>Охват диагностики</strong> · <span id="coverage">Ожидание снимка</span></summary>
 <p id="observed"></p><p>«Доступно» означает, что получены данные указанного источника. «Частично» показывает, каких сведений не хватает. Новые устройства появятся после сверки с HA.</p>
 <div id="modules"></div></details></section>
-<section><div class="row"><h2>Период выгрузки</h2><small id="zone"></small></div>
+<section id="periodBox"><div class="row"><h2>Период аудита и выгрузки</h2><small id="zone"></small></div>
 <select id="period" aria-label="Период"><option value="t5">Последние 5 минут</option><option value="t10">Последние 10 минут</option><option value="t15">Последние 15 минут</option><option value="t30">Последние 30 минут</option><option value="1" selected>Последний час</option><option value="12">Последние 12 часов</option><option value="24">Последние 24 часа</option><option value="72">Последние 72 часа</option><option value="0">Свой интервал до 72 часов</option></select>
+<div id="custom" class="grid" hidden><label>С<input type="datetime-local" step="1" id="start"></label><label>По<input type="datetime-local" step="1" id="end"></label></div>
+<small id="bounds"></small>
+<small id="coverageHint"></small>
 <label>Размер каждого локального ZIP
 <select id="limit"><option value="25">25 МБ</option><option value="50" selected>50 МБ</option><option value="100">100 МБ</option><option value="200">200 МБ</option><option value="0">Один ZIP без ограничения</option></select></label>
 <small>Для скачивания и аудита. Каждая часть открывается отдельно. На отправку в GitHub не влияет.</small>
-<div id="custom" class="grid" hidden><label>С<input type="datetime-local" step="1" id="start"></label><label>По<input type="datetime-local" step="1" id="end"></label></div>
-<small id="bounds"></small></section>
-<div class="grid">
-<article><span class="tag">На устройство</span><h2>Расширенный ZIP</h2><p>Показания, адреса, настройки и тексты журналов. Подходит для подробного расследования.</p><button id="local" class="primary" disabled>Подготовить ZIP</button></article>
-<article><span class="tag">Приватный GitHub</span><h2>Диагностический пакет</h2><p>Технические имена, показания и связи. Адреса заменены кодами. Без YAML и текстов журналов.</p><strong id="repo"></strong><small id="setup">@SETTINGS@</small><button id="github" disabled>Подготовить для GitHub</button></article>
-</div>
+<details id="watchBox"><summary>Наблюдать до события</summary>
+<small>Только чтение. Окно остаётся в обычном журнале, без защиты от ротации. Можно закрыть панель. При перезапуске приложения ожидание сбросится.</small>
+<div class="grid"><label>Событие<select id="goalKind"><option value="cycle">Цикл OFF → ON → OFF</option><option value="loss">Три потери доступности</option><option value="launch">Запуск автоматизации</option></select></label>
+<label>Срок<select id="goalHours"><option value="1">1 час</option><option value="6">6 часов</option><option value="12">12 часов</option><option value="24">24 часа</option><option value="48">48 часов</option><option value="72">72 часа</option></select></label></div>
+<label>Идентификатор HA<input id="goalUid" placeholder="switch.pump" maxlength="160" spellcheck="false" autocapitalize="off"></label>
+<div class="row"><button id="goalStart">Начать наблюдение</button><button id="goalStop" hidden>Снять наблюдение</button></div></details><small id="goalInfo" hidden></small>
+</section>
 <article class="audit" style="margin-bottom:14px"><div class="row"><span class="tag">На устройство · ZIP</span><strong>Технический аудит</strong></div>
 <p>Для разбора системы целиком. Включает расширенный архив, карту связей, запуски автоматизаций, ошибки и состояние источников. Перед передачей проверьте содержимое.</p>
-<button id="audit" disabled>Подготовить аудит</button></article>
+<button class="primary" id="audit" disabled>Подготовить аудит</button></article>
+<div class="grid">
+<article><span class="tag">На устройство</span><h2>Расширенный ZIP</h2><p>Показания, адреса, настройки и тексты журналов. Подходит для подробного расследования.</p><button id="local" disabled>Подготовить ZIP</button></article>
+<article><span class="tag">Приватный GitHub</span><h2>Диагностический пакет</h2><p>Технические имена, показания и связи. Адреса заменены кодами. Без YAML и текстов журналов.</p><strong id="repo"></strong><small id="setup">@SETTINGS@</small><button id="github" disabled>Подготовить для GitHub</button></article>
+</div>
 <section id="result" aria-live="polite" hidden>
 <div class="row"><h2 id="phase"></h2><strong id="percent"></strong><span class="tag" id="quality" hidden></span></div><small id="details"></small><progress id="progress"></progress>
 <div id="findings" hidden>
@@ -221,7 +285,7 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <details id="focusNodes"><summary>Сравнение устройств и счётчики</summary></details>
 <details id="focusLoads"><summary>Управление и остановка нагрузок</summary></details>
 <details><summary>Сравнить с прошлым аудитом</summary>
-<p>Сохраните сводку этого окна. При следующем аудите откройте её здесь или выберите прежний audit/activity.json из версии 0.9.0. Сравнение выполняется в браузере этой панели. Файл содержит частные данные.</p>
+<p>Сохраните сводку этого окна. При следующем аудите откройте её здесь или выберите прежний audit/activity.json из версии 0.9.0 или новее. Сравнение выполняется в браузере этой панели. Файл содержит частные данные.</p>
 <button id="saveFocus">Сохранить сводку</button>
 <label>Предыдущая сводка<input type="file" id="compareFile" accept=".json"></label><p id="compareResult"></p></details></div></div>
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
@@ -254,6 +318,7 @@ let state={},marks=[],pending=false,revision=0,lastMarks='',online=false;
 function error(t){txt('err',t);show('err',!!t)}
 function choice(){
  const p=$('period').value;
+ if(p==='watch')return {hours:0,start:state.observation?.start,end:state.observation?.end};
  if(p.startsWith('t'))return {minutes:Number(p.slice(1))};
  if(p.startsWith('m'))return {mark:p.slice(1)};
  if(p!=='0')return {hours:p};
@@ -261,13 +326,21 @@ function choice(){
 }
 function bounds(){
  const c=choice(),m=marks.find(x=>String(x[0])===c.mark);
- show('custom',c.hours===0);
+ show('custom',$('period').value==='0');
  const b=m?m[2]:c.hours===0?c.end:now();
  const a=m?m[1]:c.hours===0?c.start:b-(c.minutes?c.minutes*60:c.hours*3600);
  const ok=a>0&&a<b&&b<=now()+1&&b-a<=259200;
  txt('bounds',ok?range(a,b)+(a<now()-parseFloat(state.depth)*3600-30?' · начало может быть недоступно':''):'Проверьте даты. Максимум 72 часа, без будущих дат.');
+ prefControls();
  const busy=pending||state.active||state.ready;
- $('hourAudit').disabled=!online||busy||!state.health?.online;
+ const h=state.health;
+ const elapsed=h?.observation_seconds;
+ const remaining=Math.ceil((b-a-elapsed)/60);
+ txt('coverageHint',!h?.online?'Нет связи с HA. Доступна записанная история.':
+    !Number.isFinite(elapsed)?'Ожидаем первый снимок состояний.':
+    ok&&c.hours!==0&&!m&&remaining>0?'До заполнения выбранного периода с первого снимка осталось около '+remaining+' мин. Можно использовать доступную историю.':'');
+ $('goalStart').disabled=busy||!online||!h?.online;
+ $('goalStop').disabled=busy||!online;
  $('period').disabled=$('start').disabled=$('end').disabled=!!busy;
  $('local').disabled=!online||busy||!ok;$('audit').disabled=$('local').disabled;$('github').disabled=$('local').disabled||!state.saved;
  $('mark').disabled=pending||!online;
@@ -280,6 +353,10 @@ async function request(action,data={}){
   const r=await fetch('./action',{method:'POST',headers:{Accept:'application/json'},body:new URLSearchParams({action,token:'@TOKEN@',...data})});
   if(!r.ok)throw Error((await r.text()).slice(0,160));
   const result=await r.json();lastMarks='';
+  if(action==='diagnostic_setting'){
+   // Apply the committed revision before the next status request, even on a slow link.
+   state.preferences=result;renderPrefs(state);return result;
+  }
   if(action==='z2m_prepare')return result;
  }catch(e){error(e.message||'Нет ответа. Обновите страницу.')}
  finally{pending=false;await refresh(true)}
@@ -287,11 +364,6 @@ async function request(action,data={}){
 }
 let localMode='local';
 $('audit').onclick=()=>prepare('audit');
-$('hourAudit').onclick=()=>{
- if(pending||state.active||state.ready)return;
- $('period').value='1';bounds();
- if(!$('audit').disabled)prepare('audit')
-};
 function prepare(mode){
  if($(mode).disabled)return;
  if(mode==='local'||mode==='audit'){localMode=mode;txt('privacyTitle',mode==='audit'?'Технический аудит · конфиденциально':'Расширенный ZIP · конфиденциально');txt('accept',mode==='audit'?'Подготовить аудит':'Подготовить ZIP');$('ack').checked=false;$('accept').disabled=true;$('privacy').showModal()}
@@ -374,6 +446,106 @@ function renderModules(h){
   line.append(title,badge);block.append(line,note);list.append(block)
  }
 }
+// Diagnostic controls use saved values. Never rewrite unfinished inputs on a status poll.
+const prefNames={z2m_nodes:'счётчики',trace_capture:'трассы',colocated:'пары',critical_loads:'нагрузки',z2m_buttons:'кнопки',wifi_channel_entity:'канал Wi-Fi'};
+let prefRendered='',prefSaving=false,pickGeneration=0,pickBase,saveTimer;
+function prefEntries(key){return (state.preferences.values[key]||'').split(',').filter(Boolean)}
+function prefControls(){
+ const busy=!online||!state.preferences||pending||prefSaving||(state.active&&state.mode==='audit');
+ for(const el of $('diagnostics').querySelectorAll('button:not(#goBridge):not(#pickRefresh),input[role=switch]'))el.disabled=!!busy;
+}
+async function setPref(key,value,fields=[]){
+ if(prefSaving||pending||!online||!state.preferences){if(state.preferences)renderPrefs(state);return}
+ prefSaving=true;prefControls();show('prefResult',false);
+ const saved=await request('diagnostic_setting',{key,value,revision:state.preferences.revision});
+ prefSaving=false;
+ if(saved){
+  for(const name of fields)$(name).value='';
+  if(key==='reset'||key==='wifi_channel_entity')rfForm='';
+  txt('prefResult',key==='reset'?'Применены настройки HA.':'Сохранено в BlackBox.');
+  show('prefResult',true);clearTimeout(saveTimer);
+  saveTimer=setTimeout(()=>show('prefResult',false),4500);
+ }
+ renderPrefs(state);
+}
+function appendPref(key,fields,sep){
+ const parts=fields.map(id=>$(id).value.trim());
+ if(parts.some(v=>!v||v.includes(','))){error('Заполните все поля. Для каждой записи используйте отдельное добавление.');return}
+ setPref(key,[...prefEntries(key),parts.join(sep)].join(','),fields);
+}
+for(const key of ['z2m_nodes','trace_capture'])$(key).onchange=()=>setPref(key,String($(key).checked));
+$('goBridge').onclick=()=>{$('zOptions').open=true;$('zOptions').scrollIntoView({block:'center'})};
+$('addPair').onclick=()=>appendPref('colocated',['pairA','pairB'],'+');
+$('addLoad').onclick=()=>appendPref('critical_loads',['loadUid'],'');
+$('addButton').onclick=()=>appendPref('z2m_buttons',['buttonAddress','buttonName'],'=');
+$('saveWifi').onclick=()=>{const uid=$('wifiUid').value.trim();if(uid)setPref('wifi_channel_entity',uid,['wifiUid']);else error('Выберите датчик канала Wi-Fi.')};
+$('clearWifi').onclick=()=>setPref('wifi_channel_entity','',['wifiUid']);
+$('prefReset').onclick=()=>{
+ if(confirm('Удалить все шесть локальных настроек диагностики и применить конфигурацию HA? Записи в журнале сохранятся.'))setPref('reset','ha');
+};
+async function pickLists(){
+ const id=++pickGeneration;
+ txt('pickStatus','Читаем последний снимок HA…');
+ try{
+  const c=await get('diagnostic-entities');
+  if(id!==pickGeneration)return;
+  for(const [list,items] of [['entityChoices',c.entities],['sensorChoices',c.entities.filter(([uid])=>uid.startsWith('sensor.'))],['addressChoices',c.addresses]]){
+   const fragment=document.createDocumentFragment();
+   for(const [uid,name] of items)fragment.append(new Option(name,uid));
+   $(list).replaceChildren(fragment);
+  }
+  txt('pickStatus','Сущностей HA — '+c.entities.length+' · Адресов Zigbee2MQTT — '+c.addresses.length+'. '+(c.limited?'Список сокращён. ':'')+'Можно ввести ID вручную.');
+ }catch{if(id===pickGeneration)txt('pickStatus','Не удалось получить список. Можно ввести ID вручную.')}
+}
+$('prefMore').ontoggle=()=>{if($('prefMore').open)pickLists()};
+$('pickRefresh').onclick=pickLists;
+function renderPrefs(v){
+ const p=v.preferences,h=v.health,z=h.z2m||{},r=z.node_report;
+ if(!p){prefControls();return}
+ if(pickBase!==z.base){
+  pickBase=z.base;pickGeneration++;$('addressChoices').replaceChildren();
+  if($('prefMore').open)pickLists();
+ }
+ for(const key of ['z2m_nodes','trace_capture'])$(key).checked=p.values[key];
+ show('prefWarning',p.warning);
+ show('goBridge',!z.base);
+ txt('prefBadge',v.active&&v.mode==='audit'?'Идёт аудит':p.overrides.length?'BlackBox · '+p.overrides.length:'Из HA');
+ const conn={no_mqtt:'В HA нет интеграции MQTT.',denied:'Нет доступа к MQTT.',connecting:'Подключение к MQTT…',reconnecting:'Восстанавливаем соединение с MQTT…'};
+ let note='По каждому устройству отдельно. Адреса и счётчики попадают в локальный журнал и аудит.';
+ if(p.values.z2m_nodes){
+  note=!z.base?'Сбор включён. Подключите мост, чтобы получать отчёты.':(conn[z.state]||'');
+  if(z.base&&z.invalid?.includes('health'))note+=' Не удалось разобрать bridge/health.';
+  if(z.base&&r){
+   note+=' Последняя запись · '+fmt(r.at)+' · устройств '+r.count+' из '+r.total+' · отчётов '+r.reports+'.';
+   if(r.partial||!r.count)note+=' Проверьте адреса устройств в bridge/health.';
+   else if(r.reports<2)note+=' Для сравнения нужен второй отчёт.';
+  }else if(z.base&&z.state==='listening'){
+   note+=(z.node_cached?' Пришли только данные из кеша.':'')+' Ждём новый bridge/health. Интервал задаёт Zigbee2MQTT.';
+  }
+ }
+ txt('nodeNote',note.trim()||'Ожидание подключения к MQTT.');
+ txt('buttonNote',z.invalid?.includes('button')?'Не удалось подключить часть кнопок. Проверьте подписки HA.':z.base?'Базовая тема MQTT · '+z.base:'Для чтения кнопок подключите Zigbee2MQTT.');
+ txt('adminSettings','В конфигурации приложения HA меняются лимит базы ('+(h.auto?'авто':h.cap+' МиБ')+'), резерв ('+h.reserve+' МиБ), защита диска ('+(h.disk_guard?'вкл.':'выкл.')+'), доступ к GitHub ('+(h.github?'вкл.':'выкл.')+') и блокировка служебных действий ('+(h.unlocked?'снята':'включена')+').');
+ if(prefRendered!==p.revision){
+  prefRendered=p.revision;
+  for(const key of ['colocated','critical_loads','z2m_buttons']){
+   const list=$('list_'+key),items=prefEntries(key);list.replaceChildren();
+   for(const entry of items){
+    const row=simple('div',list,'');row.className='row prefEntry';
+    simple('span',row,entry.replace('+',' ↔ ').replace('=',' · '));
+    const remove=simple('button',row,'Убрать');
+    remove.setAttribute('aria-label','Убрать '+entry);
+    remove.onclick=()=>setPref(key,items.filter(x=>x!==entry).join(','));
+   }
+  }
+  txt('wifiCurrent',p.values.wifi_channel_entity?'Датчик · '+p.values.wifi_channel_entity:'Канал указывается вручную в разделе радиоэфира.');
+  show('clearWifi',!!p.values.wifi_channel_entity);
+  show('prefReset',!!p.overrides.length);
+  txt('prefSource',p.overrides.length?'В BlackBox переопределены '+p.overrides.map(k=>prefNames[k]).join(', ')+'.':'Все шесть параметров взяты из конфигурации приложения HA.');
+ }
+ prefControls();
+}
+
 // Radio measurements and topology queries stay behind Supervisor Ingress.
 for(let n=1;n<=13;n++)$('rfCh').add(new Option(String(n),String(n)));
 let rfCurrent='',rfForm='',rfDirty=false;
@@ -411,7 +583,7 @@ function bridgeStatus(b){
 $('zConnect').onclick=async()=>{
  const base=$('zBase').value.trim();
  if(!base){error('Укажите базовую тему MQTT.');return}
- if(!confirm('Сохранить базовую тему и читать четыре служебные темы, включая имена узлов в картах? Дополнительные параметры приложения разрешают локальные счётчики узлов и темы выбранных кнопок.'))return;
+ if(!confirm('Сохранить базовую тему и читать четыре служебные темы, включая имена узлов в картах? Счётчики и кнопки подключаются отдельно в настройках диагностики.'))return;
  await request('z2m_settings',{base,confirm:'listen'});
  if(state.health?.z2m?.base===base)$('zOptions').open=false;
 };
@@ -606,7 +778,7 @@ function drawFocus(d){
  for(const id of d.additional_unavailable)simple('small',list,id);
  const nodes=clearList('focusNodes');
  for(const p of d.devices)simple('div',nodes,p.entity_id+' ↔ '+p.peer+' · '+(p.reason==='owner'?'совместный монтаж':'сходство по реестру')+' · '+(p.ha_activity?'есть изменения в HA':'у второго устройства сохранены значения')+'. Свежий радиоответ не подтверждён.');
- if(!d.z2m_nodes.length)simple('div',nodes,'Нет индивидуальных счётчиков. Проверьте согласие на сбор и отчёты моста.');
+ if(!d.z2m_nodes.length)simple('div',nodes,'За этот период нет счётчиков по устройствам. Проверьте «Настройки диагностики» и время отчётов моста.');
  for(const r of d.z2m_nodes){
   const line=simple('div',nodes,r.address+' · отчётов '+r.reports+' · из кеша '+r.cached+' · возможных сбросов '+r.resets);
   simple('small',line,'Сообщений '+(r.latest?.messages??'—')+' · разность '+(r.delta?.messages??'—')+' · выходов '+(r.latest?.leave_count??'—')+' · смен адреса '+(r.latest?.network_address_changes??'—')+' · LQI '+(r.lqi??'—'));
@@ -614,7 +786,7 @@ function drawFocus(d){
  }
  if(d.z2m_nodes.length)simple('small',nodes,'Разность двух отчётов зависит от сброса счётчиков моста. LQI взят из HA и может быть старым.');
  const loads=clearList('focusLoads');
- if(!d.loads.length)simple('div',loads,'Нет распознанных общих или критичных целей. Можно указать нагрузки в настройках.');
+ if(!d.loads.length)simple('div',loads,'Нет распознанных общих или критичных целей. Добавьте их в разделе «Настройки диагностики».');
  for(const load of d.loads){
    const row=simple('div',loads,load.entity_id+' · правил с прямым OFF '+load.stops.length);
    for(const [name,cmd] of load.commands)simple('small',row,(ids.get(name)||name)+' → '+cmd);
@@ -624,7 +796,7 @@ function drawFocus(d){
  $('compareFile').value='';txt('compareResult','');show('focus',true);
 }
 function compareReports(a,b){
- if(!a||a.schema!==1||!Array.isArray(a.cards)||!a.site||a.site!==b.site)throw Error('Нужны сводки одной установки версии 0.9.0.');
+ if(!a||a.schema!==1||!Array.isArray(a.cards)||!a.site||a.site!==b.site)throw Error('Нужны сводки одной установки версии 0.9.1.');
  if(!Number.isFinite(a.end)||a.end>=b.end)throw Error('Выберите более ранний отчёт.');
  const prev=new Map(a.cards.map(r=>[r.key,r])),curr=new Map(b.cards.map(r=>[r.key,r]));
  const info=new Map(b.automations.map(r=>[r.entity_id,r]));
@@ -660,33 +832,29 @@ $('compareFile').onchange=async()=>{
 };
 $('goalStart').onclick=()=>request('observe',{uid:$('goalUid').value.trim(),kind:$('goalKind').value,hours:$('goalHours').value});
 $('goalStop').onclick=()=>request('observe',{cancel:'yes'});
-$('goalAudit').onclick=()=>{
- const g=state.observation;if(!g?.end)return;
- const local=t=>{const d=new Date(t*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)};
- $('period').value='0';$('start').value=local(Math.floor(g.start));$('end').value=local(Math.floor(g.end));bounds();prepare('audit');
-};
-function fieldTest(v){
+function auditStatus(v){
  const g=v.observation||{};
  const info={waiting:'Ждём события',running:'Начался цикл',tail:'Событие отмечено, записываем ещё до 2 мин',interrupted:'Запись прервалась',timeout:'Срок истёк',done:'Событие записано в наблюдении'};
- txt('goalInfo',g.uid?info[g.state]+' · '+g.uid+(g.kind==='loss'?' · потерь '+g.count:'')+' · до '+fmt(g.end||g.until):'Например, укажите switch.pump для полного цикла или automation.example для запуска.');
- show('goalStart',!g.uid);show('goalStop',!!g.uid);show('goalAudit',!!g.end);
- $('goalAudit').disabled=pending||v.active||v.ready||!v.health.online;
- if(g.uid&&!g.end)$('goalUid').placeholder=g.uid;
+ const select=$('period'),previous=select.querySelector('option[value="watch"]');
+ if(g.end&&g.end>g.start){
+  const label='Окно наблюдения · '+range(g.start,g.end);
+  if(!previous)select.add(new Option(label,'watch'));
+  else if(previous.textContent!==label)previous.textContent=label;
+ }else if(previous){
+  if(select.value==='watch')select.value='1';
+  previous.remove();
+ }
+ show('goalInfo',!!g.uid);
+ txt('goalInfo',g.uid?info[g.state]+' · '+g.uid+(g.kind==='loss'?' · потерь '+g.count:'')+(g.end?' · В списке периодов доступно «Окно наблюдения».':' · до '+fmt(g.until)):'');
+ show('goalStart',!g.uid);show('goalStop',!!g.uid);
+ for(const id of ['goalUid','goalKind','goalHours'])$(id).disabled=!!g.uid;
+ if(g.uid){$('goalUid').value=g.uid;$('goalKind').value=g.kind;$('goalHours').value=String(Math.round((g.until-g.start)/3600))}
  if(!v.diagnosis){focusId='';focusReport=null;show('focus',false)}
 
- const h=v.health,t=h.traces||{},elapsed=h.observation_seconds;
- const active=h.online&&Number.isFinite(elapsed);
- const seconds=active?Math.min(elapsed,3600):0;
- $('hourMeter').value=seconds;
- const clock=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
- txt('hourTime',active?clock(seconds)+' / 60:00':'Ожидание');
- txt('hourGuide',!h.online?'Нет связи с Home Assistant.':!active?'Отсчёт начнётся после записи снимка состояний.':
-     seconds<3600?'До полного часа осталось '+clock(3600-seconds)+'. Можно закрыть панель.':
-     'Час прошёл. Подготовьте аудит и проверьте границы записи в отчёте.');
+ const t=v.health.traces||{};
  const status={waiting:'ожидание чтения',ok:'чтение доступно',partial:'доступны частично',disabled:'выключены в настройках',
     unavailable:'нет доступа или поддержки API',read_error:'ошибка чтения, запись событий продолжается'};
- txt('traceStatus','Трассы HA · '+(status[t.state]||'нет данных')+(t.at?' · '+fmt(t.at)+' · новых или обновлённых '+t.new:''));
- txt('hourSources','Состояния '+(h.states?'✓':'—')+' · YAML '+(h.config?'✓':'—')+(h.z2m?.base?' · Zigbee2MQTT '+(h.z2m.state==='listening'?'✓':'…'):''));
+ txt('traceStatus','Технические шаги без значений переменных · '+(status[t.state]||'нет данных')+(t.at?' · '+fmt(t.at)+' · новых или обновлённых '+t.new:''));
  const d=v.diagnosis;
  show('findings',!!d&&!v.active);
  if(!d)return;
@@ -701,10 +869,10 @@ function fieldTest(v){
  txt('auditGuide',(d.analysis_limited?'Дополнительный разбор ограничен. ':'')+'Охват учитывает правила хотя бы с одним распознанным триггером. Моделей повторного пуска — '+d.models+
     '. Подробности и ограничения — в audit/START.md.');
 }
-let next=0;
+let next=0,refreshing=0;
 async function refresh(force=false){
- if(pending)return;
- let rev=++revision;
+ if(pending||(!force&&refreshing&&refreshing===revision))return;
+ const rev=++revision;refreshing=rev;
  try{
   let v=await get('status'),rows;
   if(force||Date.now()>next||!lastMarks){rows=await get('marks');next=Date.now()+10000}
@@ -712,7 +880,7 @@ async function refresh(force=false){
   if(rows)list(rows);
   state=v;online=true;
   for(let id of ['status','size','depth','free','lost','evicted','phase'])txt(id,v[id]);
-  diagnose(v.health);fieldTest(v);
+  diagnose(v.health);auditStatus(v);renderPrefs(v);
   txt('repo',v.saved?v.repo:'GitHub не подключён');show('setup',!v.saved||!!$('setup').querySelector('a'));
   show('result',v.ident);show('progress',v.active);
   const clock=t=>[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n=>String(n).padStart(2,'0')).join(':');
@@ -735,6 +903,7 @@ async function refresh(force=false){
   if(!v.link)txt('hint',v.files?.length?'Скачайте файлы до автоудаления, новой сборки или перезапуска приложения.':v.download?(v.mode==='audit'?'Начните с audit/START.md. ':'')+'ZIP доступен до автоудаления, новой сборки или перезапуска.':v.ready?'Пакет ещё не отправлен. Проверьте период и получателя.':'');
   if(v.link&&$('hint').textContent!=='Ссылка скопирована')txt('hint','Пакет опубликован в приватном репозитории.');
  }catch{if(rev===revision){online=false;txt('status','Нет связи с приложением');show('send',false)}}
+ finally{if(refreshing===rev)refreshing=0}
  bounds()
 }
 refresh();setInterval(()=>refresh(),2200)

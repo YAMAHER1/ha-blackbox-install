@@ -1,8 +1,10 @@
 import asyncio
 if __package__:
     from .observation import Goal
+    from .preferences import Preferences
 else:
     from observation import Goal
+    from preferences import Preferences
 import json
 import os
 import re
@@ -271,6 +273,7 @@ class Recorder:
         self.peak=0
         self.last_metrics=0
         self.goal=Goal()
+        self.preferences=Preferences(store)
         self.radio=Radio(self)
         self.bridge=Bridge(self)
         self.traces=TraceSampler(self,getattr(store,"options",{}).get("trace_capture",True))
@@ -392,6 +395,8 @@ class Recorder:
                 if not self.stop:
                     await asyncio.sleep(4)
             for stamp,kind,body in batch:
+                if kind=="z2m_bridge" and not self.failed:
+                    self.bridge.committed(stamp,body)
                 if kind=="checkpoint" and not self.failed:
                     self.checkpoint=(stamp,body)
                     if (not self.observing_since and self.connected_since and stamp>=self.connected_since
@@ -521,7 +526,7 @@ async def build():
         monitor = asyncio.create_task(rec.monitor(token))
         radio = asyncio.create_task(rec.radio.run(token))
         bridge = asyncio.create_task(rec.bridge.run(token,URL))
-        traces = asyncio.create_task(rec.traces.run(token,URL))
+        traces = asyncio.create_task(rec.traces.serve(token,URL))
         yield
         traces.cancel()
         bridge.cancel()

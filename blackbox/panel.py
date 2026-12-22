@@ -13,11 +13,13 @@ from pathlib import Path
 from aiohttp import web,ClientError
 if __package__:
     from .archive import assemble,read
+    from .preferences import choices
     from .paths import history
     from .mesh import build_view,zha_map
     from .github_export import Export,send,PublishError
 else:
     from archive import assemble,read
+    from preferences import choices
     from paths import history
     from mesh import build_view,zha_map
     from github_export import Export,send,PublishError
@@ -324,6 +326,26 @@ def panel(rec,peer="172.30.32.2",options=None):
         form=await req.post()
         cmd=form.get("action")
         expire()
+        if cmd=="diagnostic_setting":
+            key=form.get("key")
+            value=form.get("value")
+            if not isinstance(key,str) or not isinstance(value,str):
+                raise web.HTTPBadRequest(text="Не указаны параметр и значение.")
+            if key in ("trace_capture","z2m_nodes"):
+                if value not in ("true","false"):
+                    raise web.HTTPBadRequest(text="Недопустимое положение переключателя.")
+                value=value=="true"
+            if (job and job.active and job.mode=="audit"):
+                raise web.HTTPConflict(text="Дождитесь окончания подготовки аудита.")
+            try:
+                config=rec.preferences.save(rec,form.get("revision"),key,value)
+            except ValueError as exc:
+                raise web.HTTPBadRequest(text=str(exc))
+            except RuntimeError as exc:
+                raise web.HTTPConflict(text=str(exc))
+            except OSError:
+                raise web.HTTPConflict(text="Не удалось записать настройки. Проверьте свободное место.")
+            return web.json_response(config)
         if cmd=="observe":
             if form.get("cancel")=="yes":
                 rec.goal.data={}
@@ -516,7 +538,7 @@ def panel(rec,peer="172.30.32.2",options=None):
         missing=details.get("unavailable",{})
         stale = s.get("counters_stale",False)
         elapsed=int(max(0,time.monotonic()-rec.observing_since)) if rec.online and rec.observing_since and not rec.failed else None
-        health=dict(traces=rec.traces.status,observation_seconds=elapsed,
+        health=dict(disk_guard=bool(opts.get("disk_guard",True)),traces=rec.traces.status,observation_seconds=elapsed,
             cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
             z2m=rec.bridge.status(),metrics_error=s.get("metrics_error",False),counters_stale=stale,
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
@@ -526,7 +548,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             config=Path("/config/configuration.yaml").is_file() and "yaml" in sources,
             sources=len(sources),states="states" in sources,missing=sorted(missing),
             percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
-        return web.json_response(dict(health=health,observation=rec.goal.update(time.time()),status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
+        return web.json_response(dict(health=health,preferences=rec.preferences.public(),observation=rec.goal.update(time.time()),status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
             diagnosis=job.diagnosis if job and job.download else None,depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=None if stale else s.get("lost",0)+max(0,rec.lost-rec.reported),
             evicted=None if stale else s.get("evicted",0),
@@ -559,6 +581,17 @@ def panel(rec,peer="172.30.32.2",options=None):
                 or not job.local_findings or req.query.get("ident")!=job.ident):
             raise web.HTTPNotFound()
         return web.json_response(job.local_findings,headers={"Cache-Control":"no-store"})
+    choices_lock=asyncio.Lock()
+    async def diagnostic_entities(req):
+        if choices_lock.locked():
+            raise web.HTTPConflict(text="Обновление списка уже выполняется.")
+        async with choices_lock:
+            try:
+                data=await asyncio.to_thread(choices,store,rec.bridge.base)
+            except (ValueError,TypeError,sqlite3.Error,OSError):
+                raise web.HTTPServiceUnavailable(text="Снимок недоступен. Можно указать ID вручную.")
+        return web.json_response(data)
+    app.router.add_get("/diagnostic-entities",diagnostic_entities)
     app.router.add_get("/diagnosis",diagnosis_view)
     app.router.add_get("/marks",windows)
     history_lock=asyncio.Lock()
