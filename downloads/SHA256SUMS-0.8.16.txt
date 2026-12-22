@@ -1,0 +1,2 @@
+4f83717db493648cc6bf451de09a59d98af7aaa59daf78da19cbd150eae9aa1c  HA-BlackBox-0.8.16.zip
+2ce36b62bd32906cb95ccf9077eb48c35a6845fd2bf841644fd45f2c3527e67a  BlackBox-reader.pyz
