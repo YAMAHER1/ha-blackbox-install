@@ -76,7 +76,7 @@ def assemble(path,store,mark,hours,job):
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.8.14",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.8.15",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -171,8 +171,10 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
                 if job.done%256==0:
                     job.check()
                 d=json.loads(body)
+                broken=False
                 if previous_seq is not None:
                     dt = t-meta["last"]
+                    broken=not 0<=dt<=65 or previous_boot!=boot or seq!=previous_seq+1
                     continuity["clock_reversals"] += int(dt < 0)
                     continuity["pauses_over_65s"] += int(dt > 65)
                     continuity["boot_changes"] += int(previous_boot != boot)
@@ -192,7 +194,7 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
                     d=scrub(d)
                     if kind in ("state_changed","call_service","automation_triggered","system_log_event","zha_event"):
                         meta["legacy_events"]+=1
-                if audit:audit.observe(t,kind,d)
+                if audit:audit.observe(t,kind,d,seq,broken)
                 if public:kind,d=public.event(kind,d)
                 add("events",t,dict(seq=seq,received=t,boot=boot,event=kind,body=d))
                 job.done+=1
