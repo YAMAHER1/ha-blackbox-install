@@ -11,6 +11,13 @@ else:
     from review import enabled, items, number, seconds, targets
     from ha_traces import ref
 
+if __package__:
+    from .observation import GESTURE,ieee_id
+    from .z2m import network_ref
+else:
+    from observation import GESTURE,ieee_id
+    from z2m import network_ref
+
 BINARY = {"occupied":"on", "not_occupied":"off", "turned_on":"on", "turned_off":"off",
           "motion":"on", "no_motion":"off", "opened":"on", "not_opened":"off",
           "moist":"on", "not_moist":"off", "detected":"on", "not_detected":"off"}
@@ -138,6 +145,9 @@ class Timing:
         self.limited=False
         self.expanded=0
         self.rules={}
+        self.buttons=defaultdict(list)
+        self.button_devices=None
+        self.gesture_sources=set()
         try:
             self.zone=ZoneInfo(zone) if isinstance(zone,str) else None
         except (ValueError,ZoneInfoNotFoundError):
@@ -176,6 +186,30 @@ class Timing:
                 tr={"entity_id":"sun.sun","to":"above_horizon" if tr["event"]=="sunrise" else "below_horizon"}
             elif kind=="device":
                 key=tr.get("type")
+                if (tr.get("domain")=="mqtt" and key=="action" and isinstance(tr.get("subtype"),str)
+                        and GESTURE.fullmatch(tr["subtype"]) and isinstance(tr.get("device_id"),str)):
+                    if self.button_devices is None:
+                        self.button_devices=defaultdict(set)
+                        self.button_ids=defaultdict(set)
+                        for row in registry.values():
+                            addr=ieee_id(row)
+                            did=row.get("device_id")
+                            if addr and isinstance(did,str):
+                                self.button_devices[did].add(addr)
+                                for token in ("_battery_","_action_","_linkquality_","_last_seen_"):
+                                    if row["unique_id"].startswith(addr+token):
+                                        self.gesture_sources.add((did,network_ref(row["unique_id"][len(addr+token):])))
+                                self.button_ids[addr].add(did)
+                    addresses=self.button_devices.get(tr["device_id"],set())
+                    if len(addresses)==1:
+                        addr=next(iter(addresses))
+                        if len(self.button_ids[addr])==1:
+                            spec["kind"]="mqtt_action"
+                            self.buttons[addr,tr["subtype"]].append((spec,tr["device_id"]))
+                            self.expanded+=1
+                            scope["gesture_triggers"]=scope.get("gesture_triggers",0)+1
+                            scope["unsupported"]+=1
+                            continue
                 if isinstance(key,str) and key in BINARY:
                     tr=dict(tr,to=BINARY[key])
                 elif key!="changed_states":
@@ -256,6 +290,19 @@ class Timing:
 
     def event(self,t,kind,body,seq,broken):
         self.advance(t,broken)
+        if kind=="z2m_gesture":
+            key=(body.get("address"),body.get("action"))
+            if all(isinstance(s,str) for s in key):
+                for spec,device in self.buttons.get(key,()):
+                    if (device,body.get("network_ref")) not in self.gesture_sources:
+                        continue
+                    if not spec.get("seen"):
+                        spec["seen"]=True
+                        scope=self.scope[spec["name"]]
+                        scope["unsupported"]-=1
+                        scope["supported"]+=1
+                    self.expect(spec,t,seq,None)
+            return
         data=body.get("data") or {}
         if not isinstance(data,dict):
             return
@@ -317,6 +364,8 @@ class Timing:
                 if self.prev is None or self.prev<row["due"]+5:
                     self.outcome(row,"edge")
                 elif not row["enabled"] or self.changed or row["condition"] is None:
+                    self.outcome(row,"uncertain")
+                elif row["kind"]=="mqtt_action":
                     self.outcome(row,"uncertain")
                 else:
                     self.outcome(row,"no_launch_observed")

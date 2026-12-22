@@ -1,4 +1,8 @@
 import asyncio
+if __package__:
+    from .observation import Goal
+else:
+    from observation import Goal
 import json
 import os
 import re
@@ -38,6 +42,18 @@ class Store:
     def __init__(self, path, cap, reserve, auto=False, options=None):
         self.extended=options is not None
         self.options=options or {}
+        self.site=None
+        if self.extended:
+            try:
+                marker=path.with_name("installation-id")
+                if not marker.exists():
+                    with marker.open("x",encoding="ascii") as f:
+                        f.write(secrets.token_hex(16))
+                site=marker.read_text(encoding="ascii")
+                if re.fullmatch("[a-f0-9]{32}",site):
+                    self.site=site
+            except (OSError,ValueError):
+                pass
         self.before=900
         self.after=900
 
@@ -254,6 +270,7 @@ class Recorder:
         self.error=""
         self.peak=0
         self.last_metrics=0
+        self.goal=Goal()
         self.radio=Radio(self)
         self.bridge=Bridge(self)
         self.traces=TraceSampler(self,getattr(store,"options",{}).get("trace_capture",True))
@@ -274,7 +291,11 @@ class Recorder:
             row += (self._pending_loss,)
         try:
             self.q.put_nowait(row)
+            if self._pending_loss:
+                self.goal.update(row[0],"loss")
             self._pending_loss = None
+            if self.goal.data:
+                self.goal.update(row[0],kind,body)
             self.peak=max(self.peak,self.q.qsize())
             return True
         except asyncio.QueueFull:
@@ -457,7 +478,7 @@ class Recorder:
                                     self.radio.sensor_report({"entity_id":obj,"state":(data.get("new_state") or {}).get("state")})
                                 if isinstance(obj,str) and obj in devices:
                                     body["device"]=devices[obj]
-                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch"}:
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch","z2m_gesture"}:
                                 kind="ha:"+kind
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):

@@ -1,5 +1,10 @@
 """Opt-in Zigbee2MQTT telemetry. Active map requests require per-request consent."""
 import asyncio
+import hashlib
+if __package__:
+    from .observation import GESTURE,button_topics,node_rows
+else:
+    from observation import GESTURE,button_topics,node_rows
 import json
 import re
 import secrets
@@ -51,7 +56,23 @@ def clean(raw):
     return out
 
 
-def parse(kind, payload, retained, wifi):
+def network_ref(base):
+    return hashlib.sha256(base.encode()).hexdigest()[:16]
+
+
+def gesture(payload,retained,address,base):
+    if retained is not False or not isinstance(payload,str) or len(payload)>16384:
+        return
+    try:
+        row=json.loads(payload)
+    except (ValueError,RecursionError):
+        return
+    action=row.get("action") if isinstance(row,dict) else None
+    if isinstance(action,str) and GESTURE.fullmatch(action):
+        return dict(address=address,network_ref=network_ref(base),action=action)
+
+
+def parse(kind, payload, retained, wifi, local_base=None):
     if not isinstance(payload, str) or len(payload) > LIMIT:
         return None
     data = {"state":payload} if kind=="state" and payload in ("online","offline") else json.loads(payload)
@@ -79,7 +100,11 @@ def parse(kind, payload, retained, wifi):
                 out[field] = sum(values)
     else:
         return None
-    return clean(out)
+    result=clean(out)
+    if kind=="health" and local_base and type(retained) is bool:
+        nodes=node_rows(devices)
+        result.update(nodes=nodes,network_ref=network_ref(local_base),nodes_partial=len(nodes)!=len(devices))
+    return result
 
 
 def link_quality(base, entities, states):
@@ -220,6 +245,10 @@ class Bridge:
         self.state = "connecting"
         base = self.base
         topics = {i:f"{base}/bridge/{k}" for i,k in enumerate(TOPICS,1)}
+        opts=getattr(self.rec.store,"options",{})
+        buttons=button_topics(opts.get("z2m_buttons"),base)
+        for topic in buttons:
+            topics[len(topics)+1]=topic
         pending = set(topics)
         async with session.ws_connect(url,heartbeat=25,max_msg_size=2*LIMIT) as ws:
             if (await ws.receive_json(timeout=15)).get("type")!="auth_required":
@@ -248,6 +277,13 @@ class Bridge:
                     continue
                 if msg.get("type")=="result" and i in pending:
                     if not msg.get("success"):
+                        if i>len(TOPICS):
+                            self.invalid.add("button")
+                            pending.remove(i)
+                            if not pending:
+                                self.state="listening"
+                                self.socket=ws
+                            continue
                         code = (msg.get("error") or {}).get("code")
                         if code=="unknown_command":
                             return "no_mqtt"
@@ -264,7 +300,7 @@ class Bridge:
                 evt = msg.get("event") or {}
                 if evt.get("topic") != topics[i]:
                     continue
-                kind = TOPICS[i-1]
+                kind = TOPICS[i-1] if i<=len(TOPICS) else "gesture"
                 # Bound workload even if a broker is flooding an exact topic.
                 now = time.monotonic()
                 start,count = bursts.get(i,(now,0))
@@ -274,6 +310,12 @@ class Bridge:
                     self.limited = True
                     continue
                 bursts[i] = start,count+1
+                if kind=="gesture":
+                    action=gesture(evt.get("payload"),evt.get("retain"),buttons[topics[i]],base)
+                    if action:
+                        if self.rec.failed or self.rec.q.qsize()>=self.rec.q.maxsize//10 or not self.rec.emit("z2m_gesture",action):
+                            self.limited=True
+                    continue
                 if kind=="response/networkmap":
                     if evt.get("retain"):
                         continue
@@ -307,7 +349,7 @@ class Bridge:
                     continue
                 try:
                     row = await asyncio.to_thread(parse,kind,evt.get("payload"),
-                                                  evt.get("retain"),self.rec.radio.context())
+                                                  evt.get("retain"),self.rec.radio.context(),base if opts.get("z2m_nodes") else None)
                 except (ValueError,TypeError,RecursionError,OverflowError):
                     row = None
                 if self.changed.is_set() or base!=self.base:
@@ -318,7 +360,7 @@ class Bridge:
                     self.latest.pop(kind,None)
                     continue
                 self.invalid.discard(kind)
-                self.latest[kind] = dict(row,received=time.time())
+                self.latest[kind] = dict(clean(row),received=time.time())
                 self.record(row)
         return "reconnecting"
 

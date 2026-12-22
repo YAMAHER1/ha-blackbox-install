@@ -204,6 +204,8 @@ def rule_checks(rule, by_id, registry, states):
                 findings.append(dict(code=code,path=path,entity_id=uid))
             if isinstance(attr,str) and isinstance(attrs.get(attr),(dict,list,bool)):
                 flag("non_numeric_attribute")
+                if re.fullmatch(r"[a-zA-Z0-9_]{1,80}",attr):
+                    findings[-1]["attribute"]=attr
             if kind=="numeric_state":
                 flag("requires_crossing")
             unit=attrs.get("unit_of_measurement")

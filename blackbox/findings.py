@@ -211,7 +211,7 @@ class Findings:
         links["topology"]=topology(links,registry)
         summary["last_successful_reads"]=self.latest_check
         summary["error_counter_increases"]=self.deltas.most_common(100)
-        trial_rows=[(o,t) for o in links["objects"] for t in o.get("trials",[])]
+        trial_rows=[(o,t) for o in links["objects"] if o.get("source_state")=="on" for t in o.get("trials",[])]
         execution=stats["execution"]
         channels=stats["review"]["channels"]
         result=dict(active=execution["active"],supported=execution["supported_active"],
@@ -229,7 +229,7 @@ class Findings:
                f"- Включено правил с привязкой к YAML — {result['active']}. Распознано хотя бы одно условие запуска у {result['supported']}. Кандидатов на запуск — {result['windows']}.",
                f"- По контексту связано — {execution['counts'].get('context',0)}, только по времени — {execution['counts'].get('time_only',0)}. Условие ложно — {execution['counts'].get('condition_false',0)}. Запуск не найден рядом — {result['no_launch']}.",
                f"- Трасс HA с началом в окне — {len(active)}, с шагами — {result['details']}, с ошибками — {result['trace_errors']}. Успешных чтений обоих доменов — {self.reads['ok']}, частичных — {self.reads['partial']}.",
-               f"- Обратных связей по YAML — {result['feedback']}. Пар противоположных команд за 30 с — {result['conflicts']}. Короткий штатный импульс также попадёт в эту выборку.",
+               f"- Кандидатов по общим ссылкам YAML до проверки направления — {result['feedback']}. Пар противоположных команд за 30 с — {result['conflicts']}. Короткий штатный импульс также попадёт в эту выборку.",
                f"- Каналов с активностью устройства без подтверждённых обновлений значения в HA — {result['device_only']}. Одинаковые показания допустимы.",
                f"- Одновременных потерь нескольких устройств одной записи интеграции за секунду — {len(stats['joint_outages'])}."]
         for label,n in execution["cancelled_holds"].items():

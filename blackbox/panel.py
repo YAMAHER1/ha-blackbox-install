@@ -53,6 +53,7 @@ class Job:
         self.completed=0
         self.quality=""
         self.diagnosis=None
+        self.local_findings=None
         self.pressure=""
         self.next_io=0
         self.failure=None
@@ -323,6 +324,19 @@ def panel(rec,peer="172.30.32.2",options=None):
         form=await req.post()
         cmd=form.get("action")
         expire()
+        if cmd=="observe":
+            if form.get("cancel")=="yes":
+                rec.goal.data={}
+            elif rec.goal.update(time.time()).get("state") in ("waiting","running","tail"):
+                raise web.HTTPConflict(text="Уже идёт наблюдение")
+            elif rec.failed or not rec.online:
+                raise web.HTTPConflict(text="Запись недоступна")
+            else:
+                try:
+                    rec.goal.set(form.get("uid"),form.get("kind"),int(form.get("hours","")),time.time())
+                except (TypeError,ValueError):
+                    raise web.HTTPBadRequest(text="Проверьте entity_id, событие и срок")
+            return web.json_response({"ok":True})
         if cmd=="z2m_prepare":
             try:
                 return web.json_response(rec.bridge.prepare())
@@ -393,6 +407,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             rec.checkpoint=None
             rec.radio.last=rec.radio.previous=None
             rec.bridge.maps.clear()
+            rec.goal.data={}
             rec.emit("history_cleared",dict(at=cutoff))
         elif cmd=="mark":
             if rec.failed or rec.pending:
@@ -511,7 +526,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             config=Path("/config/configuration.yaml").is_file() and "yaml" in sources,
             sources=len(sources),states="states" in sources,missing=sorted(missing),
             percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
-        return web.json_response(dict(health=health,status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
+        return web.json_response(dict(health=health,observation=rec.goal.update(time.time()),status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
             diagnosis=job.diagnosis if job and job.download else None,depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=None if stale else s.get("lost",0)+max(0,rec.lost-rec.reported),
             evicted=None if stale else s.get("evicted",0),
@@ -538,6 +553,13 @@ def panel(rec,peer="172.30.32.2",options=None):
         return web.Response(text=body,content_type="text/html")
     async def windows(req):
         return web.json_response(await asyncio.to_thread(marks))
+    async def diagnosis_view(req):
+        expire()
+        if (not job or job.active or not job.download or job.mode!="audit" or not job.diagnosis
+                or not job.local_findings or req.query.get("ident")!=job.ident):
+            raise web.HTTPNotFound()
+        return web.json_response(job.local_findings,headers={"Cache-Control":"no-store"})
+    app.router.add_get("/diagnosis",diagnosis_view)
     app.router.add_get("/marks",windows)
     history_lock=asyncio.Lock()
     async def paths(req):

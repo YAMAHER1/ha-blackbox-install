@@ -188,4 +188,5 @@ def split(path, store, job, db, start, end, mark, write):
     job.files = files + parts
     if len(parts)==1 and "diagnosis" in meta:
         summary["diagnosis"]=meta["diagnosis"]
+        job.local_findings=getattr(progress,"local_findings",None)
     return dict(events=offset, **summary)

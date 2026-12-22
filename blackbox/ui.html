@@ -81,9 +81,24 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #findings p{margin:8px 0}
 #findings .stats{grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px}
 #findings b{font-variant-numeric:tabular-nums}
+#result,#focusCards,#focusCards article{grid-template-columns:minmax(0,1fr)}
+#result>*,#focusCards>*,#findings,#focus,#watchBox,#focus details{min-width:0;max-width:100%;overflow-wrap:anywhere}
+#compareFile{display:block;width:100%}
+#watchBox label{display:block;min-width:0}
+#focusCards{display:grid;gap:8px;margin:12px 0}
+#focusCards article{padding:12px;gap:6px;border-radius:10px;border-left:4px solid var(--accent)}
+#focusCards article[data-level="1"]{border-left-color:#d54831}
+#focusCards article[data-level="2"]{border-left-color:#cd8d2a}
+#focusCards p{margin:0}#focusCards small{font-size:13px}
+#findings details,#watchBox{margin:10px 0}
+#findings details>div{padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+#watchBox input,#watchBox select{display:block;width:100%;margin-top:5px}
+#watchBox .grid,#watchBox .row{margin:12px 0}
+#compareResult{white-space:pre-line}
+#focusCards .tag{font-size:12px}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.16</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.9.0</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
@@ -93,6 +108,12 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <progress id="hourMeter" max="3600" value="0" aria-label="Время после первого снимка состояний"></progress>
 <p id="hourGuide">Ожидание первого снимка состояний.</p>
 <small id="traceStatus"></small>
+<details id="watchBox"><summary>Наблюдать до события</summary>
+<small>Только чтение. Окно остаётся в обычном журнале, без защиты от ротации. Можно закрыть панель. При перезапуске приложения ожидание сбросится.</small>
+<div class="grid"><label>Событие<select id="goalKind"><option value="cycle">Цикл OFF → ON → OFF</option><option value="loss">Три потери доступности</option><option value="launch">Запуск автоматизации</option></select></label>
+<label>Срок<select id="goalHours"><option value="1">1 час</option><option value="6">6 часов</option><option value="12">12 часов</option><option value="24">24 часа</option><option value="48">48 часов</option><option value="72">72 часа</option></select></label></div>
+<label>Идентификатор HA<input id="goalUid" placeholder="switch.pump" maxlength="160" spellcheck="false" autocapitalize="off"></label>
+<div class="row"><button id="goalStart">Начать наблюдение</button><button id="goalStop" hidden>Снять наблюдение</button><button id="goalAudit" hidden>Аудит этого окна</button></div><small id="goalInfo"></small></details>
 <div class="row"><small id="hourSources"></small><button id="hourAudit" disabled>Аудит за последний час</button></div>
 </section>
 <section id="rf">
@@ -108,7 +129,7 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <details id="zOptions"><summary id="zTitle">Подключить Zigbee2MQTT</summary>
 <label>Базовая тема MQTT<input id="zBase" type="text" value="zigbee2mqtt" maxlength="128" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
 <small>Обычно zigbee2mqtt. Укажите значение mqtt.base_topic без /bridge. Пароль не нужен. Требуется интеграция MQTT в Home Assistant с доступом к тому же брокеру.</small>
-<small>Чтение bridge/state, bridge/info, bridge/health и bridge/response/networkmap. Сохраняются состояние, канал, время и сводные счётчики. Имена и связи из карт хранятся в памяти до перезапуска или отключения. Активный запрос карты требует отдельного подтверждения при каждом запуске.</small>
+<small>Чтение bridge/state, bridge/info, bridge/health и bridge/response/networkmap. Сохраняются состояние, канал, время и сводные счётчики. В параметрах приложения можно включить индивидуальные счётчики и добавить точные темы кнопок. Имена и связи из карт хранятся в памяти до перезапуска или отключения. Активный запрос карты требует отдельного подтверждения при каждом запуске.</small>
 <div class="row"><button id="zConnect" class="primary">Включить чтение</button><button id="zDisconnect" hidden>Отключить</button></div>
 </details>
 <details id="rfOptions" hidden><summary id="rfTitle">Замеры ZHA и канал Wi-Fi</summary>
@@ -174,7 +195,7 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <label>Размер каждого локального ZIP
 <select id="limit"><option value="25">25 МБ</option><option value="50" selected>50 МБ</option><option value="100">100 МБ</option><option value="200">200 МБ</option><option value="0">Один ZIP без ограничения</option></select></label>
 <small>Для скачивания и аудита. Каждая часть открывается отдельно. На отправку в GitHub не влияет.</small>
-<div id="custom" class="grid" hidden><label>С<input type="datetime-local" id="start"></label><label>По<input type="datetime-local" id="end"></label></div>
+<div id="custom" class="grid" hidden><label>С<input type="datetime-local" step="1" id="start"></label><label>По<input type="datetime-local" step="1" id="end"></label></div>
 <small id="bounds"></small></section>
 <div class="grid">
 <article><span class="tag">На устройство</span><h2>Расширенный ZIP</h2><p>Показания, адреса, настройки и тексты журналов. Подходит для подробного расследования.</p><button id="local" class="primary" disabled>Подготовить ZIP</button></article>
@@ -193,7 +214,16 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <div><small>Серий потерь</small><b id="seriesCount"></b></div>
 <div><small>Проверить датчики</small><b id="flagCount"></b></div>
 </div>
-<p id="runSummary"></p><small id="auditGuide"></small></div>
+<p id="runSummary"></p><small id="auditGuide"></small>
+<div id="focus" hidden><h3>Что проверить первым</h3>
+<p id="focusInfo"></p><div id="focusCards"></div>
+<details id="focusRules"><summary>Правила, охват и запуски</summary></details>
+<details id="focusNodes"><summary>Сравнение устройств и счётчики</summary></details>
+<details id="focusLoads"><summary>Управление и остановка нагрузок</summary></details>
+<details><summary>Сравнить с прошлым аудитом</summary>
+<p>Сохраните сводку этого окна. При следующем аудите откройте её здесь или выберите прежний audit/activity.json из версии 0.9.0. Сравнение выполняется в браузере этой панели. Файл содержит частные данные.</p>
+<button id="saveFocus">Сохранить сводку</button>
+<label>Предыдущая сводка<input type="file" id="compareFile" accept=".json"></label><p id="compareResult"></p></details></div></div>
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
 <div class="row"><button id="send" class="primary" hidden>Подтвердить отправку</button><button id="cancel" hidden>Отменить</button>
 <a class="btn" id="download" download hidden>Скачать ZIP</a><a class="btn" id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть индекс GitHub</a><button id="copy" hidden>Копировать ссылку</button><button id="retry" hidden>Подготовить заново</button></div>
@@ -381,7 +411,7 @@ function bridgeStatus(b){
 $('zConnect').onclick=async()=>{
  const base=$('zBase').value.trim();
  if(!base){error('Укажите базовую тему MQTT.');return}
- if(!confirm('Сохранить базовую тему и включить чтение четырёх служебных тем, включая имена узлов в готовых картах?'))return;
+ if(!confirm('Сохранить базовую тему и читать четыре служебные темы, включая имена узлов в картах? Дополнительные параметры приложения разрешают локальные счётчики узлов и темы выбранных кнопок.'))return;
  await request('z2m_settings',{base,confirm:'listen'});
  if(state.health?.z2m?.base===base)$('zOptions').open=false;
 };
@@ -528,7 +558,122 @@ function diagnose(h){
  txt('sources','Источников — '+h.sources+' · Снимок — '+(h.snapshot?fmt(h.snapshot):'ожидание')+(h.missing.length?' · Недоступны отдельные данные — '+h.missing.join(', '):''));
  show('maintenance',h.unlocked);
 }
+let focusId='',focusReport=null;
+function simple(tag,parent,text){
+ const elem=document.createElement(tag);elem.textContent=text;parent.append(elem);return elem;
+}
+function drawFocus(d){
+ focusReport=d;
+ const c=d.counts;
+ txt('focusInfo','Среди включённых сработали '+(c.ran||0)+' из '+(c.on||0)+'. Все активные триггеры распознаны у '+(c.all||0)+', часть у '+(c.partial||0)+'. Запусков со связанными шагами '+(c.linked_steps||0)+' из '+(c.launches||0)+'.'+(d.partial?' Есть ограничения записи или анализа.':''));
+ const box=$('focusCards');box.replaceChildren();
+ if(!d.cards.length)simple('p',box,'По поддержанным проверкам замечаний нет. Неиспытанные функции остаются непроверенными.');
+ const ids=new Map(d.automations.map(item=>[item.entity_id,item.name]));
+ let n=0;
+ function page(){
+   for(const issue of d.cards.slice(n,n+6)){
+    const card=simple('article',box,'');card.dataset.level=issue.priority;
+    simple('span',card,['','Приоритетная проверка','Проверить','Наблюдение'][issue.priority]).className='tag';
+    simple('b',card,issue.name+' · '+issue.finding);
+    simple('small',card,issue.entity_id);
+    simple('p',card,issue.evidence);
+    simple('div',card,issue.next);
+   }
+   n+=6;if(n<d.cards.length){const more=simple('button',box,'Ещё замечания · '+(d.cards.length-n));more.onclick=()=>{more.remove();page()}};
+ }
+ page();
+ function clearList(id){
+   const el=$(id);el.replaceChildren(el.querySelector('summary'));return el;
+ }
+ const list=clearList('focusRules');
+ for(const phase of ['on','off','unavailable']){
+   const label={on:'Включены',off:'Выключены',unavailable:'Нет подтверждения доступности'}[phase];
+   const rows=d.automations.filter(r=>r.phase===phase);
+   simple('div',list,label+' · '+rows.length).style.fontWeight='bold';
+   for(const r of rows){
+     const el=simple('div',list,r.name+' · запусков '+r.launches+' · со связанными шагами '+r.linked_steps);
+     simple('small',el,r.entity_id+' · '+({all:'триггеры распознаны',partial:'частичный разбор',unknown:'нет поддержанных входов',manual:'нет включённых триггеров'}[r.triggers]));
+     const notes={disabled:'Отключена',unavailable:'Нет данных о состоянии',restart_risk:'Проверить повторный пуск',logic:'Проверить логику',dependency:'Проверить зависимость',empty:'Нет действий',command_evidence:'Есть связанный переход по команде',limited:'Неполный охват',not_observed:'Запуска в окне не было',observed:'Наблюдался запуск'};
+     simple('small',el,(notes[r.conclusion]||'')+' · '+(r.mode||''));
+     if(r.dynamic)simple('small',el,'Есть шаблоны, модель ограничена.');
+     if(r.phase==='on'){
+       const b=simple('button',el,'Наблюдать запуск');
+       b.onclick=()=>{$('goalKind').value='launch';$('goalUid').value=r.entity_id;$('watchBox').open=true;$('watchBox').scrollIntoView()};
+     }
+   }
+ }
+ simple('div',list,'Дополнительные недоступные сущности · '+d.additional_unavailable.length);
+ for(const id of d.additional_unavailable)simple('small',list,id);
+ const nodes=clearList('focusNodes');
+ for(const p of d.devices)simple('div',nodes,p.entity_id+' ↔ '+p.peer+' · '+(p.reason==='owner'?'совместный монтаж':'сходство по реестру')+' · '+(p.ha_activity?'есть изменения в HA':'у второго устройства сохранены значения')+'. Свежий радиоответ не подтверждён.');
+ if(!d.z2m_nodes.length)simple('div',nodes,'Нет индивидуальных счётчиков. Проверьте согласие на сбор и отчёты моста.');
+ for(const r of d.z2m_nodes){
+  const line=simple('div',nodes,r.address+' · отчётов '+r.reports+' · из кеша '+r.cached+' · возможных сбросов '+r.resets);
+  simple('small',line,'Сообщений '+(r.latest?.messages??'—')+' · разность '+(r.delta?.messages??'—')+' · выходов '+(r.latest?.leave_count??'—')+' · смен адреса '+(r.latest?.network_address_changes??'—')+' · LQI '+(r.lqi??'—'));
+  if(r.channels?.length)simple('small',line,r.channels.join(', '));
+ }
+ if(d.z2m_nodes.length)simple('small',nodes,'Разность двух отчётов зависит от сброса счётчиков моста. LQI взят из HA и может быть старым.');
+ const loads=clearList('focusLoads');
+ if(!d.loads.length)simple('div',loads,'Нет распознанных общих или критичных целей. Можно указать нагрузки в настройках.');
+ for(const load of d.loads){
+   const row=simple('div',loads,load.entity_id+' · правил с прямым OFF '+load.stops.length);
+   for(const [name,cmd] of load.commands)simple('small',row,(ids.get(name)||name)+' → '+cmd);
+   if(load.common_inputs.length)simple('small',row,'Общие входы остановки · '+load.common_inputs.join(', '));
+   simple('small',row,'Аппаратная защита неизвестна.');
+ }
+ $('compareFile').value='';txt('compareResult','');show('focus',true);
+}
+function compareReports(a,b){
+ if(!a||a.schema!==1||!Array.isArray(a.cards)||!a.site||a.site!==b.site)throw Error('Нужны сводки одной установки версии 0.9.0.');
+ if(!Number.isFinite(a.end)||a.end>=b.end)throw Error('Выберите более ранний отчёт.');
+ const prev=new Map(a.cards.map(r=>[r.key,r])),curr=new Map(b.cards.map(r=>[r.key,r]));
+ const info=new Map(b.automations.map(r=>[r.entity_id,r]));
+ const lines=[range(a.start,a.end)+' → '+range(b.start,b.end)];
+ if(a.end>b.start)lines.push('Окна пересекаются.');
+ if(a.partial||b.partial)lines.push('Покрытие ограничено. Сверьте пропуски.');
+ for(const [key,r] of prev){
+   const now=curr.get(key),rule=info.get(r.entity_id);
+   let outcome;
+   if(now)outcome=JSON.stringify(r.checks)===JSON.stringify(now.checks)?'Повторилось':'Состав признаков изменился';
+   else if(rule?.phase==='off')outcome='Правило отключено';
+   else if(rule?.phase==='on'&&!rule.launches)outcome='Без запуска, нужна проверка';
+   else if(rule?.context_commands>0&&!b.partial)outcome='Признак не повторился, есть связанный переход реле';
+   else outcome='Не отмечено повторно, устранение не подтверждено';
+   lines.push(outcome+' · '+r.name+' · '+r.finding);
+ }
+ for(const [key,r] of curr)if(!prev.has(key))lines.push('Впервые в этой паре · '+r.name+' · '+r.finding);
+ if(lines.length===1)lines.push('В обеих сводках замечаний нет.');
+ return lines.join('\n');
+}
+$('saveFocus').onclick=()=>{
+ if(!focusReport)return;
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(focusReport)],{type:'application/json'}));
+ a.download='BlackBox-'+Math.floor(focusReport.end)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+};
+$('compareFile').onchange=async()=>{
+ const id=focusId,file=$('compareFile').files[0];if(!file)return;
+ try{
+  if(file.size>16777216)throw Error('Файл больше 16 МиБ.');
+  const raw=JSON.parse(await file.text());
+  if(id===focusId)txt('compareResult',compareReports(raw.diagnosis||raw,focusReport));
+ }catch(e){txt('compareResult',e instanceof SyntaxError||e instanceof TypeError?'Не удалось прочитать сводку.':e.message)}
+};
+$('goalStart').onclick=()=>request('observe',{uid:$('goalUid').value.trim(),kind:$('goalKind').value,hours:$('goalHours').value});
+$('goalStop').onclick=()=>request('observe',{cancel:'yes'});
+$('goalAudit').onclick=()=>{
+ const g=state.observation;if(!g?.end)return;
+ const local=t=>{const d=new Date(t*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,19)};
+ $('period').value='0';$('start').value=local(Math.floor(g.start));$('end').value=local(Math.floor(g.end));bounds();prepare('audit');
+};
 function fieldTest(v){
+ const g=v.observation||{};
+ const info={waiting:'Ждём события',running:'Начался цикл',tail:'Событие отмечено, записываем ещё до 2 мин',interrupted:'Запись прервалась',timeout:'Срок истёк',done:'Событие записано в наблюдении'};
+ txt('goalInfo',g.uid?info[g.state]+' · '+g.uid+(g.kind==='loss'?' · потерь '+g.count:'')+' · до '+fmt(g.end||g.until):'Например, укажите switch.pump для полного цикла или automation.example для запуска.');
+ show('goalStart',!g.uid);show('goalStop',!!g.uid);show('goalAudit',!!g.end);
+ $('goalAudit').disabled=pending||v.active||v.ready||!v.health.online;
+ if(g.uid&&!g.end)$('goalUid').placeholder=g.uid;
+ if(!v.diagnosis){focusId='';focusReport=null;show('focus',false)}
+
  const h=v.health,t=h.traces||{},elapsed=h.observation_seconds;
  const active=h.online&&Number.isFinite(elapsed);
  const seconds=active?Math.min(elapsed,3600):0;
@@ -545,11 +690,15 @@ function fieldTest(v){
  const d=v.diagnosis;
  show('findings',!!d&&!v.active);
  if(!d)return;
+ if(d.coverage&&v.ident!==focusId){
+    focusId=v.ident;show('focus',false);
+    get('diagnosis?ident='+encodeURIComponent(v.ident)).then(report=>{if(focusId===v.ident)drawFocus(report)}).catch(()=>{if(focusId===v.ident)txt('auditGuide','Откройте audit/START.md в скачанном архиве.')});
+ }
  txt('ruleCount',d.supported+' из '+d.active);
  txt('traceCount',d.traces);txt('seriesCount',d.series);txt('flagCount',d.channel_flags);
  txt('runSummary','Возможных срабатываний — '+d.windows+'. Совпало с запуском по контексту или времени — '+d.matched+
     '. Запуск не найден, нужна проверка — '+d.no_launch+'. Ошибок в трассах — '+d.trace_errors+'.');
- txt('auditGuide','Охват учитывает правила хотя бы с одним распознанным триггером. Моделей повторного пуска — '+d.models+
+ txt('auditGuide',(d.analysis_limited?'Дополнительный разбор ограничен. ':'')+'Охват учитывает правила хотя бы с одним распознанным триггером. Моделей повторного пуска — '+d.models+
     '. Подробности и ограничения — в audit/START.md.');
 }
 let next=0;

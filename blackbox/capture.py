@@ -115,10 +115,15 @@ def files(root):
 SOURCES={
  "states":"get_states","entities":"config/entity_registry/list","devices":"config/device_registry/list",
  "areas":"config/area_registry/list","integrations":"config_entries/get","core":"get_config",
- "zigbee":"zha/devices","errors":"system_log/list"}
+ "zigbee":"zha/devices","errors":"system_log/list","services":"get_services"}
 WATCH=("entity_registry_updated","device_registry_updated","automation_reloaded","script_reloaded","scene_reloaded","config_entry_discovered","area_registry_updated")
 
 def project(src,rows):
+    if src=="services":
+        if not isinstance(rows,dict):
+            return []
+        return sorted(text(domain+"."+name) for domain,group in rows.items() if isinstance(group,dict)
+                      for name in group if re.fullmatch(r"[a-z0-9_]{1,80}\.[a-z0-9_]{1,100}",domain+"."+name))[:10000]
     if src=="integrations":
         return scrub([{k:v for k,v in x.items() if k in ("entry_id","domain","title","state","source","disabled_by","version","minor_version","reason","pref_disable_new_entities")} for x in rows])
     if src=="core":

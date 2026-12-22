@@ -5,6 +5,14 @@ import json
 from collections import Counter,defaultdict
 import yaml
 if __package__:
+    from . import diagnosis
+    from .scenarios import inspect_rule
+    from .observation import Evidence
+else:
+    import diagnosis
+    from scenarios import inspect_rule
+    from observation import Evidence
+if __package__:
     from .timing import Timing
     from .findings import Findings
     from .review import Review, rule_checks
@@ -102,6 +110,7 @@ def graph(files,registry,states,check,timing=None):
                         scan(obj,ref)
                         if path=="automations.yaml" or "triggers" in obj or "trigger" in obj:
                             rows[-1].update(rule_checks(obj,by_id,registry,states))
+                            rows[-1]["model"]=inspect_rule(obj,by_id,registry,rows[-1]["trials"])
                             if timing is not None:
                                 timing.rule(obj,ref,by_id,registry)
             if path=='automations.yaml' or isinstance(root,list):automations(root)
@@ -134,12 +143,15 @@ class Audit:
         self.review=Review()
         self.findings=Findings()
         self.timing=None
+        self.options={}
+        self.site=None
+        self.evidence=Evidence()
         self.last_state_snapshot=None
 
     def snapshot(self,t,src,obj):
         self.review.snapshot(t,src,obj)
         self.findings.snapshot(t,src,obj)
-        if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml'):
+        if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml','services'):
             # Pre-v5 inventories are keyed by anonymous IDs. They remain intact
             # in snapshots, but cannot provide present-day HA entity links.
             if src in ('entities','devices','states','areas','integrations') and (
@@ -158,6 +170,7 @@ class Audit:
     def observe(self,t,kind,body,seq=None,broken=False):
         if broken or kind in BREAKS:self.recurrence.gap()
         if seq is not None:
+            self.evidence.event(t,kind,body,seq,broken or kind in BREAKS)
             self.findings.event(t,seq,kind,body)
             if self.timing:
                 if self.last_state_snapshot and self.last_state_snapshot[0]<=t:
@@ -230,6 +243,13 @@ class Audit:
         for row in links["objects"]:
             if isinstance(row["source"],str):
                 row["source_state"]=states.get(row["source"],{}).get("state")
+        services=s.get("services")
+        if isinstance(services,list) and 0<len(services)<10000:
+            known={x for x in services if isinstance(x,str)}
+            for obj in links["objects"]:
+                for key in obj.get("model",{}).get("services",()):
+                    if key not in known:
+                        obj["checks"].append(dict(code="missing_service",service=key))
         modules=coverage(s,self.missing)
         backup=[dict(entity_id=k,state=v.get('state'),updated=v.get('last_updated'))
                 for k,v in states.items() if registry.get(k,{}).get('platform')=='backup' or k.startswith(('sensor.backup_','event.backup_'))]
@@ -261,9 +281,20 @@ class Audit:
             unavailable_transitions=self.offline.most_common(),
             without_observed_launches=sorted(e for e in states if e.startswith(('script.','automation.')) and e not in self.launches))
         stats["review"]=self.review.result(links,states,registry,meta["end"],self.timing.rows)
-        diagnosis=self.findings.report(meta,summary,stats,links,registry,self.review,self.timing,self.recurrence.starts)
-        checks=Counter(f["code"] for obj in links["objects"] for f in obj.get("checks",[]))
-        trials=sum(len(obj.get("trials",[])) for obj in links["objects"])
+        diagnostic_note=self.findings.report(meta,summary,stats,links,registry,self.review,self.timing,self.recurrence.starts)
+        try:
+            report=diagnosis.build(self,stats,meta,job)
+            intro=diagnosis.introduction(report)
+            stats["diagnosis"]=report
+            job.local_findings=report
+            meta["diagnosis"]["coverage"]=report["counts"]
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,OverflowError) as err:
+            # Preserve the underlying evidence even with an unexpected HA value.
+            intro="Дополнительный разбор ограничен. "+type(err).__name__+"\n"
+            meta["diagnosis"]["analysis_limited"]=True
+            job.local_findings=None
+        checks=Counter(f["code"] for obj in links["objects"] if obj.get("source_state")=="on" for f in obj.get("checks",[]))
+        trials=sum(len(obj.get("trials",[])) for obj in links["objects"] if obj.get("source_state")=="on")
         evidence=stats["review"]["command_evidence"]
         flags=sum(bool(r["flags"]) for r in stats["review"]["channels"])
         series=stats["recurrence"]["series"]
@@ -273,14 +304,14 @@ class Audit:
 В реестре {len(registry)} сущностей и {summary['devices']} устройств. На конец окна по доступным данным {len(unavailable)} состояний unknown или unavailable.
 Получено {self.checkpoints} снимков внутри окна. Неполное начало — {meta['missing_start']}, неполный конец — {meta['missing_end']}.
 
-{diagnosis}
+{intro}\n{diagnostic_note}
 
 ## Что проверить
 
 - Повторяющихся серий недоступности в отчёте — {len(series)}. Каналов с признаками для проверки — {flags}. Из {len(evidence)} прямых команд в выборке для {sum("state_seq" in r for r in evidence)} есть близкий переход в нужное состояние, для {sum("power_seq" in r for r in evidence)} есть последующее показание мощности.
 - В dependencies.json → registry_ids разрешено внутренних ссылок — {links['registry_ids']['resolved']}, не найдено — {links['registry_ids']['unresolved']}, конфликтов устройств — {links['registry_ids']['device_conflicts']}.
 - Целей с несколькими управляющими правилами — {len(links['shared_targets'])}. Список shared_targets учитывает включённые на конец окна автоматизации и возможные ветки. Совместное управление допустимо. affected_rules связывает недоступные и неизвестные сущности с правилами.
-- В objects → checks пустых действий — {checks['empty_actions']}, нечисловых атрибутов — {checks['non_numeric_attribute']}, расхождений единиц и границ — {checks['check_m_vs_cm']+checks['check_power_limits']}. requires_crossing напоминает о необходимости пересечения порога.
+- Среди включённых правил в objects → checks пустых действий — {checks['empty_actions']}, нечисловых атрибутов — {checks['non_numeric_attribute']}, расхождений единиц и границ — {checks['check_m_vs_cm']+checks['check_power_limits']}. requires_crossing напоминает о необходимости пересечения порога.
 - В objects → trials проверено циклов с повторным включением — {trials}. Время от входа в цикл в секундах. Внешний OFF моделируется отдельно во время работы и в паузе без отмены цикла. Следующий ON возможен при продолжении цикла. Это модель фиксированных повторов и пауз, не история оборудования.
 - В activity.json → review данные для проверки команд и изменений. command_evidence сопоставляет контекст запуска, ближайший переход до 30 с и отдельный замер мощности того же устройства до 120 с. Временная близость не доказывает результат. simple_trigger_windows показывает соседний запуск до 5 с только для простых переходов on/off без общих условий и выдержки. Пропуск поля не доказывает отказ. Учитывайте mode, параллельные команды и неполные данные.
 - В channels возраст записи HA, изменения значения и last_seen устройства разделены. Интервалы по последним 64 изменениям, slower_last_seen отмечает рост медианы более чем вдвое между половинами выборки от 16 интервалов. Постоянное значение допустимо. yaml_changes показывает время обнаружения различий между доступными версиями файлов. Список limited отмечает достигнутые ограничения.
