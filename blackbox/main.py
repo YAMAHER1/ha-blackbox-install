@@ -10,10 +10,12 @@ from pathlib import Path
 from aiohttp import ClientSession, web
 import zlib
 if __package__:
+    from .ha_traces import TraceSampler
     from .capture import event,watch,WATCH
     from .radio import Radio
     from .z2m import Bridge
 else:
+    from ha_traces import TraceSampler
     from capture import event,watch,WATCH
     from radio import Radio
     from z2m import Bridge
@@ -254,6 +256,9 @@ class Recorder:
         self.last_metrics=0
         self.radio=Radio(self)
         self.bridge=Bridge(self)
+        self.traces=TraceSampler(self,getattr(store,"options",{}).get("trace_capture",True))
+        self.connected_since=None
+        self.observing_since=None
         self.emit("startup",dict(previous_commit=store.last))
     def _reject(self):
         self.lost += 1
@@ -349,6 +354,8 @@ class Recorder:
                 self.committed_at=time.time()
                 self.error=""
                 if batch:self.committed=batch[-1][0]
+                if gap or marked:
+                    self.observing_since=None
                 self.reported += gap + marked
                 gap, gap_at = 0, None
                 self.failed = False
@@ -366,6 +373,9 @@ class Recorder:
             for stamp,kind,body in batch:
                 if kind=="checkpoint" and not self.failed:
                     self.checkpoint=(stamp,body)
+                    if (not self.observing_since and self.connected_since and stamp>=self.connected_since
+                            and "states" in body.get("sources",())):
+                        self.observing_since=time.monotonic()
                 if kind=="manual_mark" and "id" in body:
                     future = self.pending.pop(body["id"],None)
                     if future and not future.done():
@@ -416,6 +426,8 @@ class Recorder:
                         pending.remove(msg["id"])
                         if not pending:
                             self.online=True
+                            self.connected_since=time.time()
+                            self.observing_since=None
                             self.emit("connected",{})
                             worker=asyncio.create_task(watch(self,ws,replies,dirty,devices))
                             def finished(task):
@@ -445,7 +457,7 @@ class Recorder:
                                     self.radio.sensor_report({"entity_id":obj,"state":(data.get("new_state") or {}).get("state")})
                                 if isinstance(obj,str) and obj in devices:
                                     body["device"]=devices[obj]
-                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge"}:
+                            if kind in {"checkpoint","loss","heartbeat","connected","disconnected","startup","shutdown","manual_mark","diagnostics","zha_radio","z2m_bridge","trace_batch"}:
                                 kind="ha:"+kind
                             self.emit(kind,body)
                         except (KeyError,AttributeError,TypeError,ValueError,RecursionError):
@@ -488,11 +500,13 @@ async def build():
         monitor = asyncio.create_task(rec.monitor(token))
         radio = asyncio.create_task(rec.radio.run(token))
         bridge = asyncio.create_task(rec.bridge.run(token,URL))
+        traces = asyncio.create_task(rec.traces.run(token,URL))
         yield
+        traces.cancel()
         bridge.cancel()
         radio.cancel()
         monitor.cancel()
-        await asyncio.gather(monitor,radio,bridge,return_exceptions=True)
+        await asyncio.gather(monitor,radio,bridge,traces,return_exceptions=True)
         rec.emit("shutdown",{})
         rec.stop = True
         await writer

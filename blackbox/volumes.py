@@ -186,4 +186,6 @@ def split(path, store, job, db, start, end, mark, write):
         files.append(dict(file=file.name,bytes=file.stat().st_size))
     job.check()
     job.files = files + parts
+    if len(parts)==1 and "diagnosis" in meta:
+        summary["diagnosis"]=meta["diagnosis"]
     return dict(events=offset, **summary)

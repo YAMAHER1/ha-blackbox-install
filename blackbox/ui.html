@@ -73,13 +73,28 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #rf select{width:100%;margin-top:5px}.rfTable{max-height:340px;overflow:auto;min-width:0}
 .rfTable table{border-collapse:collapse;font-size:13px;width:100%}.rfTable :is(th,td){text-align:left;padding:7px;border-bottom:1px solid var(--line);white-space:nowrap}.rfTable th{position:sticky;top:0;background:var(--card)}
 @media(max-width:720px){#rfPlot{grid-template-columns:repeat(8,minmax(0,1fr))}#rf .rfFields{grid-template-columns:1fr}}
+#fieldTest .fieldTime{font-variant-numeric:tabular-nums;font-weight:650;color:var(--accent)}
+#fieldTest progress{display:block;width:100%;height:8px;accent-color:var(--accent);margin:12px 0}
+#fieldTest p{margin:8px 0}
+#fieldTest .row{gap:10px}
+#findings{border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0;background:var(--soft)}
+#findings p{margin:8px 0}
+#findings .stats{grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px}
+#findings b{font-variant-numeric:tabular-nums}
 </style>
 <main>
-<header><h1>HA BlackBox</h1><span class="tag">0.8.15</span></header>
+<header><h1>HA BlackBox</h1><span class="tag">0.8.16</span></header>
 <div id="err" role="alert" hidden></div>
 <section id="health"><div class="row"><strong id="status">Подключение…</strong><small>Запись событий</small></div>
 <div class="stats"><div><small>История</small><b id="depth">—</b></div><div><small>База</small><b id="size">—</b></div><div><small>Свободно</small><b id="free">—</b></div><div><small>Потеряно</small><b id="lost">—</b></div><div><small>Вытеснено</small><b id="evicted">—</b></div></div></section>
 <section><details><summary>SQLite · рост и очистка истории</summary><p id="storage"></p><small id="retention"></small></details></section>
+<section id="fieldTest">
+<div class="row"><h2>Диагностика за час</h2><span id="hourTime" class="fieldTime"></span></div>
+<progress id="hourMeter" max="3600" value="0" aria-label="Время после первого снимка состояний"></progress>
+<p id="hourGuide">Ожидание первого снимка состояний.</p>
+<small id="traceStatus"></small>
+<div class="row"><small id="hourSources"></small><button id="hourAudit" disabled>Аудит за последний час</button></div>
+</section>
 <section id="rf">
 <div class="row"><h2>Радиоэфир Zigbee</h2><span class="tag" id="rfBadge">Проверяем источник</span></div>
 <p id="rfInfo"></p><div id="rfPlot" hidden></div>
@@ -170,6 +185,15 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 <button id="audit" disabled>Подготовить аудит</button></article>
 <section id="result" aria-live="polite" hidden>
 <div class="row"><h2 id="phase"></h2><strong id="percent"></strong><span class="tag" id="quality" hidden></span></div><small id="details"></small><progress id="progress"></progress>
+<div id="findings" hidden>
+<div class="row"><h3>Диагностика выбранного периода</h3></div>
+<div class="stats">
+<div><small>Охват правил</small><b id="ruleCount"></b></div>
+<div><small>Трасс HA</small><b id="traceCount"></b></div>
+<div><small>Серий потерь</small><b id="seriesCount"></b></div>
+<div><small>Проверить датчики</small><b id="flagCount"></b></div>
+</div>
+<p id="runSummary"></p><small id="auditGuide"></small></div>
 <div id="review" hidden><b id="destination"></b><p>Только очищенный профиль. Имена сущностей, время, числовые показания, категории ошибок и связи устройств останутся в истории Git. Распознаваемые секреты исключены.</p></div>
 <div class="row"><button id="send" class="primary" hidden>Подтвердить отправку</button><button id="cancel" hidden>Отменить</button>
 <a class="btn" id="download" download hidden>Скачать ZIP</a><a class="btn" id="link" target="_blank" rel="noopener noreferrer" hidden>Открыть индекс GitHub</a><button id="copy" hidden>Копировать ссылку</button><button id="retry" hidden>Подготовить заново</button></div>
@@ -213,6 +237,7 @@ function bounds(){
  const ok=a>0&&a<b&&b<=now()+1&&b-a<=259200;
  txt('bounds',ok?range(a,b)+(a<now()-parseFloat(state.depth)*3600-30?' · начало может быть недоступно':''):'Проверьте даты. Максимум 72 часа, без будущих дат.');
  const busy=pending||state.active||state.ready;
+ $('hourAudit').disabled=!online||busy||!state.health?.online;
  $('period').disabled=$('start').disabled=$('end').disabled=!!busy;
  $('local').disabled=!online||busy||!ok;$('audit').disabled=$('local').disabled;$('github').disabled=$('local').disabled||!state.saved;
  $('mark').disabled=pending||!online;
@@ -232,6 +257,11 @@ async function request(action,data={}){
 }
 let localMode='local';
 $('audit').onclick=()=>prepare('audit');
+$('hourAudit').onclick=()=>{
+ if(pending||state.active||state.ready)return;
+ $('period').value='1';bounds();
+ if(!$('audit').disabled)prepare('audit')
+};
 function prepare(mode){
  if($(mode).disabled)return;
  if(mode==='local'||mode==='audit'){localMode=mode;txt('privacyTitle',mode==='audit'?'Технический аудит · конфиденциально':'Расширенный ZIP · конфиденциально');txt('accept',mode==='audit'?'Подготовить аудит':'Подготовить ZIP');$('ack').checked=false;$('accept').disabled=true;$('privacy').showModal()}
@@ -498,6 +528,30 @@ function diagnose(h){
  txt('sources','Источников — '+h.sources+' · Снимок — '+(h.snapshot?fmt(h.snapshot):'ожидание')+(h.missing.length?' · Недоступны отдельные данные — '+h.missing.join(', '):''));
  show('maintenance',h.unlocked);
 }
+function fieldTest(v){
+ const h=v.health,t=h.traces||{},elapsed=h.observation_seconds;
+ const active=h.online&&Number.isFinite(elapsed);
+ const seconds=active?Math.min(elapsed,3600):0;
+ $('hourMeter').value=seconds;
+ const clock=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+ txt('hourTime',active?clock(seconds)+' / 60:00':'Ожидание');
+ txt('hourGuide',!h.online?'Нет связи с Home Assistant.':!active?'Отсчёт начнётся после записи снимка состояний.':
+     seconds<3600?'До полного часа осталось '+clock(3600-seconds)+'. Можно закрыть панель.':
+     'Час прошёл. Подготовьте аудит и проверьте границы записи в отчёте.');
+ const status={waiting:'ожидание чтения',ok:'чтение доступно',partial:'доступны частично',disabled:'выключены в настройках',
+    unavailable:'нет доступа или поддержки API',read_error:'ошибка чтения, запись событий продолжается'};
+ txt('traceStatus','Трассы HA · '+(status[t.state]||'нет данных')+(t.at?' · '+fmt(t.at)+' · новых или обновлённых '+t.new:''));
+ txt('hourSources','Состояния '+(h.states?'✓':'—')+' · YAML '+(h.config?'✓':'—')+(h.z2m?.base?' · Zigbee2MQTT '+(h.z2m.state==='listening'?'✓':'…'):''));
+ const d=v.diagnosis;
+ show('findings',!!d&&!v.active);
+ if(!d)return;
+ txt('ruleCount',d.supported+' из '+d.active);
+ txt('traceCount',d.traces);txt('seriesCount',d.series);txt('flagCount',d.channel_flags);
+ txt('runSummary','Возможных срабатываний — '+d.windows+'. Совпало с запуском по контексту или времени — '+d.matched+
+    '. Запуск не найден, нужна проверка — '+d.no_launch+'. Ошибок в трассах — '+d.trace_errors+'.');
+ txt('auditGuide','Охват учитывает правила хотя бы с одним распознанным триггером. Моделей повторного пуска — '+d.models+
+    '. Подробности и ограничения — в audit/START.md.');
+}
 let next=0;
 async function refresh(force=false){
  if(pending)return;
@@ -509,7 +563,7 @@ async function refresh(force=false){
   if(rows)list(rows);
   state=v;online=true;
   for(let id of ['status','size','depth','free','lost','evicted','phase'])txt(id,v[id]);
-  diagnose(v.health);
+  diagnose(v.health);fieldTest(v);
   txt('repo',v.saved?v.repo:'GitHub не подключён');show('setup',!v.saved||!!$('setup').querySelector('a'));
   show('result',v.ident);show('progress',v.active);
   const clock=t=>[Math.floor(t/3600),Math.floor(t/60)%60,t%60].map(n=>String(n).padStart(2,'0')).join(':');

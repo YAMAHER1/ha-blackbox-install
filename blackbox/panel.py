@@ -52,6 +52,7 @@ class Job:
         self.finished=self.expires=None
         self.completed=0
         self.quality=""
+        self.diagnosis=None
         self.pressure=""
         self.next_io=0
         self.failure=None
@@ -239,6 +240,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             if not synced:
                 raise RecordingFirst("Очередь записи не успела освободиться. Повторите выгрузку позже")
             meta=await asyncio.to_thread(assemble,path,store,mark,hours,j)
+            j.diagnosis=meta.get("diagnosis") if mode=="audit" else None
             if not meta["events"]:raise ValueError("Период не содержит записей")
             if not j.files:j.bytes=path.stat().st_size
             j.check()
@@ -498,7 +500,9 @@ def panel(rec,peer="172.30.32.2",options=None):
         sources=details.get("sources",[])
         missing=details.get("unavailable",{})
         stale = s.get("counters_stale",False)
-        health=dict(cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
+        elapsed=int(max(0,time.monotonic()-rec.observing_since)) if rec.online and rec.observing_since and not rec.failed else None
+        health=dict(traces=rec.traces.status,observation_seconds=elapsed,
+            cap=store.cap//1048576,reserve=store.reserve,auto=store.auto_cap,radio=rec.radio.status(),
             z2m=rec.bridge.status(),metrics_error=s.get("metrics_error",False),counters_stale=stale,
             available=s.get("free",0)>store.reserve+64,queue=rec.q.qsize(),
             commit=rec.committed,events=rec.saved,error=rec.error,
@@ -508,7 +512,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             sources=len(sources),states="states" in sources,missing=sorted(missing),
             percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
         return web.json_response(dict(health=health,status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
-            depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
+            diagnosis=job.diagnosis if job and job.download else None,depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=None if stale else s.get("lost",0)+max(0,rec.lost-rec.reported),
             evicted=None if stale else s.get("evicted",0),
             cleanup_pending=bool(retry),

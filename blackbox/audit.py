@@ -5,12 +5,16 @@ import json
 from collections import Counter,defaultdict
 import yaml
 if __package__:
+    from .timing import Timing
+    from .findings import Findings
     from .review import Review, rule_checks
     from .recurrence import Recurrence, BREAKS
     from .modules import coverage
     from .radio import clean_sample
     from .z2m import clean as bridge_sample
 else:
+    from timing import Timing
+    from findings import Findings
     from review import Review, rule_checks
     from recurrence import Recurrence, BREAKS
     from modules import coverage
@@ -19,7 +23,7 @@ else:
 
 # Do not render templates or instantiate YAML tags. Traverse bounded literal references only.
 REF=re.compile(r'(?<![\w.])([a-z][a-z0-9_]*\.[a-z0-9_]+)(?![\w.])')
-def graph(files,registry,states,check):
+def graph(files,registry,states,check,timing=None):
     ids=set(registry)|set(states)
     aliases={str((v.get("attributes") or {}).get("id")):k for k,v in states.items()
              if k.startswith("automation.") and (v.get("attributes") or {}).get("id")}
@@ -98,13 +102,18 @@ def graph(files,registry,states,check):
                         scan(obj,ref)
                         if path=="automations.yaml" or "triggers" in obj or "trigger" in obj:
                             rows[-1].update(rule_checks(obj,by_id,registry,states))
+                            if timing is not None:
+                                timing.rule(obj,ref,by_id,registry)
             if path=='automations.yaml' or isinstance(root,list):automations(root)
             elif isinstance(root,dict):
                 if path=='scripts.yaml':root={'script':root}
                 for key,val in root.items():
                     if key.split(' ')[0]=='automation':automations(val)
                     elif key.split(' ')[0]=='script' and isinstance(val,dict):
-                        for name,script in val.items():scan(script,'script.'+name)
+                        for name,script in val.items():
+                            scan(script,'script.'+name,'action')
+                            if isinstance(script,dict) and 'sequence' in script:
+                                rows[-1].update(rule_checks({'actions':script['sequence']},by_id,registry,states))
                     elif isinstance(val,(dict,list)):scan(val,key)
         except (TypeError,KeyError,AttributeError,RecursionError,ValueError,yaml.YAMLError):
             skipped.append(path)
@@ -123,9 +132,13 @@ class Audit:
         self.bridge={}
         self.recurrence=Recurrence()
         self.review=Review()
+        self.findings=Findings()
+        self.timing=None
+        self.last_state_snapshot=None
 
     def snapshot(self,t,src,obj):
         self.review.snapshot(t,src,obj)
+        self.findings.snapshot(t,src,obj)
         if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml'):
             # Pre-v5 inventories are keyed by anonymous IDs. They remain intact
             # in snapshots, but cannot provide present-day HA entity links.
@@ -135,6 +148,8 @@ class Audit:
                 self.src.pop(src,None)
                 self.times.pop(src,None)
                 return
+            if src=="states" and self.last_state_snapshot is None:
+                self.last_state_snapshot=(t,obj)
             if src=="entities":
                 for row in obj:self.recurrence.register(row)
             self.src[src]=obj
@@ -143,6 +158,16 @@ class Audit:
     def observe(self,t,kind,body,seq=None,broken=False):
         if broken or kind in BREAKS:self.recurrence.gap()
         if seq is not None:
+            self.findings.event(t,seq,kind,body)
+            if self.timing:
+                if self.last_state_snapshot and self.last_state_snapshot[0]<=t:
+                    when,rows=self.last_state_snapshot
+                    if self.timing.start is not None and when>=self.timing.start:
+                        for item in rows:
+                            if isinstance(item.get("entity_id"),str):
+                                self.timing.states.setdefault(item["entity_id"],item)
+                    self.last_state_snapshot=None
+                self.timing.event(t,kind,body,seq,broken or kind in BREAKS)
             self.review.event(t,kind,body,seq,broken or kind in BREAKS)
         self.events[kind]+=1
         if kind=='z2m_bridge':
@@ -164,6 +189,13 @@ class Audit:
             self.changed[e]+=1
             prev=data.get('old_state') or {}
             new=data.get('new_state') or {}
+            if not isinstance(prev,dict):
+                prev={}
+            if not isinstance(new,dict):
+                self.review.limited.add("masked_state")
+                if t>=self.times.get('states',float('inf')):
+                    self.updated.pop(e,None)
+                return
             if new.get('state')=='unavailable' and prev.get('state')!='unavailable':
                 self.offline[e]+=1
                 old=prev.get('state')
@@ -181,15 +213,23 @@ class Audit:
             self.checkpoints+=1
             self.missing=body.get("unavailable") or {}
 
-    def prepare(self):
+    def prepare(self,initial=None,start=None,check=lambda:None):
         self.updated={s['entity_id']:s for s in self.src.get('states',[]) if isinstance(s,dict) and s.get('entity_id')}
+
+        self.registry={r['entity_id']:r for r in self.src.get('entities',[]) if r.get('entity_id')}
+        self.timing=Timing(initial,start,self.src.get('core',{}).get('time_zone'),
+                           bool(self.review.changes_seen or (start is not None and self.times.get('yaml',start)>start)))
+        self.links=graph(self.src.get('yaml',{}),self.registry,self.updated,check,self.timing)
 
     def write(self,out,meta,job):
         job.phase="Аудит конфигурации и связей"
         s=self.src
-        registry={r['entity_id']:r for r in s.get('entities',[]) if r.get('entity_id')}
+        registry=self.registry
         states=self.updated
-        links=graph(s.get('yaml',{}),registry,states,job.check)
+        links=self.links
+        for row in links["objects"]:
+            if isinstance(row["source"],str):
+                row["source_state"]=states.get(row["source"],{}).get("state")
         modules=coverage(s,self.missing)
         backup=[dict(entity_id=k,state=v.get('state'),updated=v.get('last_updated'))
                 for k,v in states.items() if registry.get(k,{}).get('platform')=='backup' or k.startswith(('sensor.backup_','event.backup_'))]
@@ -220,7 +260,8 @@ class Audit:
             launches=self.launches.most_common(),state_events=self.changed.most_common(),
             unavailable_transitions=self.offline.most_common(),
             without_observed_launches=sorted(e for e in states if e.startswith(('script.','automation.')) and e not in self.launches))
-        stats["review"]=self.review.result(links,states,registry,meta["end"])
+        stats["review"]=self.review.result(links,states,registry,meta["end"],self.timing.rows)
+        diagnosis=self.findings.report(meta,summary,stats,links,registry,self.review,self.timing,self.recurrence.starts)
         checks=Counter(f["code"] for obj in links["objects"] for f in obj.get("checks",[]))
         trials=sum(len(obj.get("trials",[])) for obj in links["objects"])
         evidence=stats["review"]["command_evidence"]
@@ -232,13 +273,15 @@ class Audit:
 В реестре {len(registry)} сущностей и {summary['devices']} устройств. На конец окна по доступным данным {len(unavailable)} состояний unknown или unavailable.
 Получено {self.checkpoints} снимков внутри окна. Неполное начало — {meta['missing_start']}, неполный конец — {meta['missing_end']}.
 
+{diagnosis}
+
 ## Что проверить
 
 - Повторяющихся серий недоступности в отчёте — {len(series)}. Каналов с признаками для проверки — {flags}. Из {len(evidence)} прямых команд в выборке для {sum("state_seq" in r for r in evidence)} есть близкий переход в нужное состояние, для {sum("power_seq" in r for r in evidence)} есть последующее показание мощности.
 - В dependencies.json → registry_ids разрешено внутренних ссылок — {links['registry_ids']['resolved']}, не найдено — {links['registry_ids']['unresolved']}, конфликтов устройств — {links['registry_ids']['device_conflicts']}.
 - Целей с несколькими управляющими правилами — {len(links['shared_targets'])}. Список shared_targets учитывает включённые на конец окна автоматизации и возможные ветки. Совместное управление допустимо. affected_rules связывает недоступные и неизвестные сущности с правилами.
 - В objects → checks пустых действий — {checks['empty_actions']}, нечисловых атрибутов — {checks['non_numeric_attribute']}, расхождений единиц и границ — {checks['check_m_vs_cm']+checks['check_power_limits']}. requires_crossing напоминает о необходимости пересечения порога.
-- В objects → trials проверено циклов с повторным включением — {trials}. Время от входа в цикл в секундах. Сценарий предполагает внешний OFF между пусками без отмены сценария. Следующий ON возможен при продолжении цикла. Это модель фиксированных повторов и пауз, не история оборудования.
+- В objects → trials проверено циклов с повторным включением — {trials}. Время от входа в цикл в секундах. Внешний OFF моделируется отдельно во время работы и в паузе без отмены цикла. Следующий ON возможен при продолжении цикла. Это модель фиксированных повторов и пауз, не история оборудования.
 - В activity.json → review данные для проверки команд и изменений. command_evidence сопоставляет контекст запуска, ближайший переход до 30 с и отдельный замер мощности того же устройства до 120 с. Временная близость не доказывает результат. simple_trigger_windows показывает соседний запуск до 5 с только для простых переходов on/off без общих условий и выдержки. Пропуск поля не доказывает отказ. Учитывайте mode, параллельные команды и неполные данные.
 - В channels возраст записи HA, изменения значения и last_seen устройства разделены. Интервалы по последним 64 изменениям, slower_last_seen отмечает рост медианы более чем вдвое между половинами выборки от 16 интервалов. Постоянное значение допустимо. yaml_changes показывает время обнаружения различий между доступными версиями файлов. Список limited отмечает достигнутые ограничения.
 

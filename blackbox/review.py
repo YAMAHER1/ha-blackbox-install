@@ -112,9 +112,39 @@ def simulate(loop, by_id, registry):
     ons=[t for t,v in schedule if v=="turn_on"]
     if len(ons)<2 or not any(ons[0]<t<ons[1] and v=="turn_off" for t,v in schedule):
         return
-    stop=(ons[0]+ons[1])/2
-    return dict(entity_id=target, on_s=ons, off_s=[t for t,v in schedule if v=="turn_off"],
-                injected_off_s=stop, next_on_s=ons[1], duration_s=elapsed)
+    # Verify a real ON interval and a real rest interval before inserting faults.
+    if len(schedule)%2 or any(v!=("turn_on" if i%2==0 else "turn_off")
+                              for i,(_,v) in enumerate(schedule)):
+        return
+    offs=[t for t,v in schedule if v=="turn_off"]
+    if any(b<=a for a,b in zip(ons,offs)):
+        return
+    stop=(ons[0]+offs[0])/2
+    cases=[]
+    def replay(fault,at):
+        running=False
+        result=dict(fault=fault,at_s=at)
+        for t,verb in schedule:
+            if "on_at_fault" not in result and t>at:
+                result["on_at_fault"]=running
+                if fault=="ha_restart":
+                    break
+                if fault in ("external_off","off_in_pause"):
+                    running=False
+                # A guard input alone cannot cancel a literal count loop.
+            if t==offs[0] and verb=="turn_off" and fault=="lost_first_off":
+                continue
+            if t>at and verb=="turn_on" and "next_on_s" not in result:
+                result.update(next_on_s=t,still_on_before_next=running)
+            running=verb=="turn_on"
+        result["on_at_end_of_model"]=running
+        cases.append(result)
+    for fault in ("external_off","permission_removed","ha_restart","lost_first_off"):
+        replay(fault,stop)
+    replay("off_in_pause",(offs[0]+ons[1])/2)
+    replay("permission_removed_before_restart",ons[1]-min(1,(ons[1]-offs[0])/2))
+    return dict(entity_id=target,on_s=ons,off_s=offs,injected_off_s=stop,
+                next_on_s=ons[1],duration_s=elapsed,cases=cases)
 
 
 def rule_checks(rule, by_id, registry, states):
@@ -215,11 +245,34 @@ class Review:
         self.segment=0
         self.limited=set()
         self.zha_seen={}
+        self.reports={}
+        self.zha_advances=defaultdict(int)
 
     def snapshot(self,t,src,obj):
+        if src=="states" and isinstance(obj,list):
+            for v in obj:
+                uid=v.get("entity_id") if isinstance(v,dict) else None
+                if not isinstance(uid,str) or not uid.startswith("sensor."):
+                    continue
+                if uid not in self.reports and len(self.reports)>=3000:
+                    self.limited.add("reports")
+                    continue
+                info=self.reports.setdefault(uid,dict(count=0,same=0))
+                stamp=event_time(v.get("last_reported"))
+                if stamp is not None and info.get("last") is not None and stamp>info["last"]:
+                    info["count"]+=1
+                    if v.get("state")==info["value"]:
+                        info["same"]+=1
+                info.update(last=stamp,value=v.get("state"))
         if src=="zigbee" and isinstance(obj,list):
+            previous=self.zha_seen
             self.zha_seen={v["device_reg_id"]:v.get("last_seen") for v in obj
                            if isinstance(v,dict) and isinstance(v.get("device_reg_id"),str)}
+            for device,seen in self.zha_seen.items():
+                a=event_time(previous.get(device)) or number(previous.get(device))
+                b=event_time(seen) or number(seen)
+                if a and b and b>a:
+                    self.zha_advances[device]+=1
         if src!="yaml" or not isinstance(obj,dict):
             return
         current={k:hashlib.sha256(v["yaml"].encode()).hexdigest()
@@ -260,6 +313,9 @@ class Review:
         if kind=="automation_triggered":
             self.append("launches",(self.segment,t,seq,uid,context))
         if kind!="state_changed":
+            return
+        if any(data.get(k) is not None and not isinstance(data[k],dict) for k in ("old_state","new_state")):
+            self.limited.add("masked_state")
             return
         old=(data.get("old_state") or {}).get("state")
         new=(data.get("new_state") or {}).get("state")
@@ -306,8 +362,22 @@ class Review:
                 break
             s=self.signals.get(uid,{})
             row=dict(entity_id=uid,changes=s.get("n",0),flags=[])
+            info=self.reports.get(uid,{})
+            row.update(report_advances=info.get("count",0),same_value_advances=info.get("same",0))
             device=registry.get(uid,{}).get("device_id")
             last=seen.get(device)
+            row["device_seen_changes"]=self.signals.get(last,{}).get("n",0)
+            row["zha_seen_advances"]=self.zha_advances.get(device,0)
+            if v.get("state") in ("unavailable","unknown",None):
+                row["evidence"]="no_value"
+            elif row["changes"]:
+                row["evidence"]="value_activity"
+            elif row["same_value_advances"]:
+                row["evidence"]="ha_report_only"
+            elif row["device_seen_changes"] or row["zha_seen_advances"]:
+                row["evidence"]="device_only"
+            else:
+                row["evidence"]="insufficient"
             zha=self.zha_seen.get(device)
             if zha is not None:
                 stamp=event_time(zha) or number(zha)
@@ -339,10 +409,9 @@ class Review:
             rows.append(row)
         return rows
 
-    def result(self,links,states,registry,end):
+    def result(self,links,states,registry,end,windows=()):
         writers=defaultdict(list)
         dependencies=defaultdict(set)
-        triggers=defaultdict(list)
         for obj in links["objects"]:
             source=obj["source"]
             if obj.get("source_state")!="on" or not isinstance(source,str) or not source.startswith("automation."):
@@ -352,36 +421,23 @@ class Review:
                     dependencies[ref["entity_id"]].add(source)
             for write in obj.get("writes",[]):
                 writers[write["entity_id"]].append([source,write["command"]])
-            if obj.get("unconditional"):
-                for uid,old,new in obj.get("simple_triggers",[]):
-                    triggers[uid,new].append((source,old))
         links["shared_targets"]=[dict(entity_id=e,writers=w) for e,w in writers.items()
                                  if len({r[0] for r in w})>1]
         links["affected_rules"]=[dict(entity_id=e,sources=sorted(names)) for e,names in dependencies.items()
                                   if states.get(e,{}).get("state") in ("unavailable","unknown") or
                                   (e not in states and e not in registry)]
-        launches=defaultdict(list)
         origins={}
         for seg,t,seq,name,ctx in self.launches:
-            launches[seg,name].append((t,seq))
             if ctx:
                 origins[seg,ctx]=(t,seq,name)
         by_entity=defaultdict(list)
-        expected=[]
+        expected=[dict(source=row["source"],trigger_seq=row["trigger_seq"],
+                       nearby_launch_seq=row.get("launch_seq")) for row in windows if row.get("simple")]
+        if len(expected)>300:
+            self.limited.add("expectations")
+            expected=expected[:300]
         for seg,t,seq,uid,old,new,ctx in self.transitions:
             by_entity[seg,uid].append((t,seq,new,ctx))
-            if not isinstance(new,str) or old not in ("on","off") or old==new:
-                continue
-            for name,prior in triggers.get((uid,new),()):
-                if prior is not None and prior!=old:
-                    continue
-                if len(expected)>=300:
-                    self.limited.add("expectations")
-                    break
-                candidates=launches[seg,name]
-                i=bisect_left(candidates,(t,seq))
-                match=candidates[i] if i<len(candidates) and candidates[i][0]-t<=5 else None
-                expected.append(dict(source=name,trigger_seq=seq,nearby_launch_seq=match[1] if match else None))
         power=defaultdict(list)
         for name,v in states.items():
             attrs=v.get("attributes") or {}
@@ -389,11 +445,24 @@ class Review:
             if device and attrs.get("device_class")=="power" and attrs.get("unit_of_measurement") in ("W","Вт"):
                 power[device].append(name)
         commands=[]
+        last_commands={}
+        conflicts=[]
         for seg,t,seq,uid,want,ctx in list(self.calls)[-300:]:
             row=dict(entity_id=uid,command_seq=seq,requested=want)
             origin=origins.get((seg,ctx))
             if origin and origin[1]<seq:
                 row.update(launch_seq=origin[1],source=origin[2])
+            prior=last_commands.get((seg,uid))
+            if prior:
+                pt,p=prior
+                if t-pt<=30 and want!=p["requested"]:
+                    conflicts.append(dict(entity_id=uid,first_seq=p["command_seq"],second_seq=seq,
+                            delta_s=round(t-pt,3),different_rules=bool(p.get("source") and row.get("source")
+                                                       and p["source"]!=row["source"])))
+                for key in ("state","power"):
+                    if p.get(key+"_seq",0)>seq:
+                        p["intervening_command"]=True
+            last_commands[seg,uid]=(t,row)
             states_seen=by_entity[seg,uid]
             i=bisect_left(states_seen,(t,seq))
             if i<len(states_seen):
@@ -413,6 +482,6 @@ class Review:
             commands.append(row)
         if len(self.calls)>300:
             self.limited.add("commands")
-        return dict(channels=self.channels(states,registry,end),command_evidence=commands,
+        return dict(channels=self.channels(states,registry,end),command_evidence=commands,opposite_commands=conflicts,
                     simple_trigger_windows=expected, yaml_changes=self.changes,
                     yaml_changes_seen=self.changes_seen,limited=sorted(self.limited))
