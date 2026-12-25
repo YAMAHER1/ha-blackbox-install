@@ -395,7 +395,7 @@ class Recorder:
                 if not self.stop:
                     await asyncio.sleep(4)
             for stamp,kind,body in batch:
-                if not self.failed and kind in ("state_changed","loss","disconnected","startup","shutdown"):
+                if not self.failed and kind in ("state_changed","z2m_device","loss","disconnected","startup","shutdown"):
                     self.bridge.auto.event(stamp,kind,body)
                 if kind=="z2m_bridge" and not self.failed:
                     self.bridge.committed(stamp,body)

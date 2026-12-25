@@ -200,8 +200,8 @@ def rule_checks(rule, by_id, registry, states):
                 continue
             attr=node.get("attribute")
             attrs=states.get(uid,{}).get("attributes") or {}
-            def flag(code):
-                findings.append(dict(code=code,path=path,entity_id=uid))
+            def flag(code,**details):
+                findings.append(dict(code=code,path=path,entity_id=uid,**details))
             if isinstance(attr,str) and isinstance(attrs.get(attr),(dict,list,bool)):
                 flag("non_numeric_attribute")
                 if re.fullmatch(r"[a-zA-Z0-9_]{1,80}",attr):
@@ -215,11 +215,12 @@ def rule_checks(rule, by_id, registry, states):
                     continue
                 if not attr and unit=="m" and any(number(x.replace(",","."))==value for x in
                         re.findall(r"(\d+(?:[.,]\d+)?)\s*(?:см|cm)\b",description,re.I)):
-                    flag("check_m_vs_cm")
+                    flag("check_m_vs_cm",threshold=value,unit="m",described_cm=value,bound=key)
                 if not attr and unit in ("W","Вт"):
                     limits=re.search(r"(\d+)\s*[-–—]\s*(\d+)\s*(?:Вт|W)\b",description,re.I)
                     if limits and value not in (number(limits[1]),number(limits[2])):
-                        flag("check_power_limits")
+                        flag("check_power_limits",threshold=value,unit="W",bound=key,
+                             described_w=[number(limits[1]),number(limits[2])])
     return dict(checks=findings,writes=[dict(entity_id=e,command=c) for e,c in sorted(writes)],
                 trials=trials,simple_triggers=triggers,
                 unconditional=not rule.get("conditions",rule.get("condition")))

@@ -135,7 +135,7 @@ class TraceSampler:
             access[domain]="ok"
             for raw in result:
                 data=short(raw,domain,now)
-                if data and self.seen.get(data["run"])!=(data["outcome"],data["finish"],data["last_step"]):
+                if data and self.seen.get((domain,data["rule"],data["run"]))!=(data["outcome"],data["finish"],data["last_step"]):
                     rows.append((data,raw["item_id"],raw["run_id"]))
         rows.sort(key=lambda r:(r[0]["error"],r[0]["finish"] or r[0]["start"]),reverse=True)
         # Sample distinct rules before taking repeat runs in each priority class.
@@ -201,7 +201,7 @@ class TraceSampler:
                     return
                 if self.rec.online and not self.rec.stop and self.rec.q.qsize()<=500 and self.rec.emit("trace_batch",batch):
                     for row in batch["records"]:
-                        self.seen[row["run"]]=(row["outcome"],row["finish"],row["last_step"])
+                        self.seen[row["domain"],row["rule"],row["run"]]=(row["outcome"],row["finish"],row["last_step"])
                     while len(self.seen)>4096:
                         self.seen.popitem(last=False)
                     self.status=dict(state=batch["state"],at=time.time(),new=len(batch["records"]),

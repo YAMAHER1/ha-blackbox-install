@@ -309,6 +309,8 @@ class AutoWatch:
         self.until=0
         self.next_change=0
         self.last_turn={}
+        self.uncovered={}
+        self.recent_live={}
         self.incidents={}
         self.alarms=[]
         self.hold=[]
@@ -333,6 +335,11 @@ class AutoWatch:
     def snapshot(self,fleet,states,at):
         previous=self.fleet
         self.fleet=fleet
+        if self.recent_live:
+            current=set(fleet.addresses.values())
+            self.recent_live={a:t for a,t in self.recent_live.items() if a in current and t>=at-300}
+        self.uncovered={uid:t for uid,t in self.uncovered.items() if previous and uid in fleet.by_uid
+                        and previous.by_uid.get(uid)==fleet.by_uid[uid] and t>at}
         if not self.enabled:
             self.rhythms.clear()
             self.states={}
@@ -373,11 +380,22 @@ class AutoWatch:
         if not self.enabled:
             return
         if kind in ("loss","disconnected","startup","shutdown") and t>=self.snapshot_at:
+            self.recent_live.clear()
+            self.uncovered.clear()
             self.rhythms.clear()
             self.incidents.clear()
             self.pending.clear()
             self.snapshot_at=0
             self.dirty.set()
+            return
+        if kind=="z2m_device" and self.fleet and body.get("kind")=="reading" and body.get("retained") is False:
+            addr=body.get("address")
+            if (isinstance(addr,str) and addr in self.fleet.addresses.values() and self.bridge.base and
+                    body.get("network_ref")==hashlib.sha256(self.bridge.base.encode()).hexdigest()[:16]):
+                self.recent_live[addr]=t
+                for uid in list(self.uncovered):
+                    if self.fleet.addresses.get(self.fleet.by_uid.get(uid))==addr and self.states.get(uid,{}).get("state")=="on":
+                        self.uncovered.pop(uid,None)
             return
         if kind!="state_changed":
             return
@@ -390,6 +408,12 @@ class AutoWatch:
         if t<self.snapshot_at:
             return
         self.states[uid]=value
+        if (value.get("state")=="on" and obj(data.get("old_state")).get("state")=="off"
+                and (uid in self.fleet.critical or uid.startswith(("switch.","fan.")))):
+            addr=self.fleet.addresses.get(self.fleet.by_uid[uid])
+            if addr and self.recent_live.get(addr,0)<t-2:
+                self.uncovered[uid]=t+7200
+                self.dirty.set()
         issue=problem(uid,self.fleet.roles[uid],value)
         if issue:
             self.incidents[uid]=(t,issue)
@@ -406,8 +430,11 @@ class AutoWatch:
             if previous and now-previous[0]<=300 and (not flag or previous[1]>flag):
                 flag=previous[1]
             if not flag and role in MEASURE and uid in self.rhythms and st.get("state") not in BAD:
-                if self.rhythms[uid].summary(now)["overdue"]:
+                addr=fleet.addresses.get(did)
+                if self.rhythms[uid].summary(now)["overdue"] and self.recent_live.get(addr,0)<now-300:
                     flag=(58,"silent")
+            if not flag and self.uncovered.get(uid,0)>now:
+                flag=(68,"cycle")
             if not flag:
                 continue
             priority,why=flag
@@ -417,7 +444,8 @@ class AutoWatch:
                 best[did]=(priority,uid,why)
         # Fair rotation on the next window, with the most serious new incidents first.
         return sorted(((did,*v) for did,v in best.items()),
-                      key=lambda x:(self.last_turn.get(x[0],0),-x[1],x[2]))
+                      key=lambda x:(0 if x[3]=="cycle" and x[2] in fleet.critical else 1,
+                                    self.last_turn.get(x[0],0),-x[1],x[2]))
 
     def plan(self,now):
         b=self.bridge
@@ -461,6 +489,8 @@ class AutoWatch:
         rec=b.rec
         if not self.enabled:
             self.cancel("disabled")
+            self.uncovered.clear()
+            self.recent_live.clear()
             self.rhythms.clear()
             self.alarms=[]
             self.states={}
@@ -512,6 +542,7 @@ class AutoWatch:
         for row in slots:
             if row["address"] not in self.selected:
                 self.history_queue.append(row["address"])
+                self.uncovered.pop(row["entity_id"],None)
             self.selected[row["address"]]=b.aliases[row["address"]]
             self.last_turn[self.fleet.by_uid[row["entity_id"]]]=clock
         self.hold=slots

@@ -325,6 +325,10 @@ def build(a,stats,meta,job):
                 card(1 if guards else 2,"guard",uid,"Проверить цепь остановки",". ".join(dict.fromkeys(faults)),
                      "Сверить единицы и состояние входов до запуска. Наличие аппаратной защиты неизвестно.")
     for row in stats["traces"]["runs"]:
+        if row.get("step_errors") and row.get("source") in active:
+            card(2,"step_error",row["source"],"Ошибка внутри шага автоматизации",
+                 str(row["outcome"])+" · "+", ".join(row["step_errors"][:4])+" · №"+str(row["step_error_seq"]),
+                 "Откройте трассу и проверьте шаг. Ложное условие и ошибка вычисления различаются.")
         if row.get("source") in active and (row.get("error") or row.get("outcome") in ("error","failed","failed_single","failed_max_runs")):
             card(2,"trace",row["source"],"Ошибка или отказ запуска по трассе HA",
                  str(row.get("outcome"))+" · "+str(row.get("last_step") or "нет шага"),

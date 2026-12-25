@@ -56,6 +56,7 @@ class Job:
         self.quality=""
         self.diagnosis=None
         self.local_findings=None
+        self.report=self.report_details=None
         self.pressure=""
         self.next_io=0
         self.failure=None
@@ -172,6 +173,7 @@ def panel(rec,peer="172.30.32.2",options=None):
     def release(j,reason):
         discard(j)
         j.package=j.download=j.expires=None
+        j.report=j.report_details=None
         j.ready=False
         j.files=[]
         j.completed=j.bytes=0
@@ -246,6 +248,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             j.diagnosis=meta.get("diagnosis") if mode=="audit" else None
             if not meta["events"]:raise ValueError("Период не содержит записей")
             if not j.files:j.bytes=path.stat().st_size
+            if j.report:j.bytes+=j.report["bytes"]
             j.check()
             detail=f" · {meta['events']} записей"
             issues=[]
@@ -257,6 +260,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             if continuity.get("boot_changes"):issues.append("смены запуска "+str(continuity["boot_changes"]))
             if meta.get("missing_context") or meta.get("initial_snapshot",1) is None:issues.append("нет начального снимка")
             if meta.get("legacy_events"):issues.append("есть старые записи")
+            if meta.get("limited"):issues.append("есть ограничения анализа")
             j.quality="limited" if issues else "full"
             if issues:detail+=" · "+", ".join(issues)
             if mode=="github":
@@ -350,7 +354,7 @@ def panel(rec,peer="172.30.32.2",options=None):
                 if value not in ("true","false"):
                     raise web.HTTPBadRequest(text="Недопустимое положение переключателя.")
                 value=value=="true"
-            if (job and job.active and job.mode=="audit"):
+            if (job and job.active and job.mode in ("audit","report")):
                 raise web.HTTPConflict(text="Дождитесь окончания подготовки аудита.")
             try:
                 config=rec.preferences.save(rec,form.get("revision"),key,value)
@@ -496,8 +500,8 @@ def panel(rec,peer="172.30.32.2",options=None):
                 raise web.HTTPNotFound(text="Метка не найдена")
             if cmd=="delete" and ts is not None and form.get("confirm")=="delete":
                 await asyncio.to_thread(delete,ts)
-            elif cmd in ("local","audit","github") and hours in (0,1,12,24,72):
-                if cmd in ("local","audit") and form.get("confirm")!=cmd:
+            elif cmd in ("local","audit","github","report") and hours in (0,1,12,24,72):
+                if cmd in ("local","audit","report") and form.get("confirm")!=cmd:
                     raise web.HTTPBadRequest(text="Подтвердите предупреждение о конфиденциальности")
                 if cmd=="github" and (export.busy or not export.saved()):
                     raise web.HTTPConflict(text="GitHub не настроен")
@@ -510,17 +514,22 @@ def panel(rec,peer="172.30.32.2",options=None):
                 task=asyncio.create_task(generate(job,cmd,ts,hours))
             else:raise web.HTTPBadRequest(text="Проверьте параметры")
         if req.headers.get("Accept")=="application/json":
-            return web.json_response({"ok":True})
+            return web.json_response({"ok":True,"ident":job.ident if job else None})
         raise web.HTTPSeeOther(location="./")
     def selected(req):
         expire()
-        if (not job or job.active or not job.download or job.mode not in ("local","audit")
+        if (not job or job.active or not job.download or job.mode not in ("local","audit","report")
                 or job.ident!=req.match_info["ident"]):
             raise web.HTTPNotFound()
         name=req.match_info.get("name")
         if name:
-            if not any(item["file"]==name for item in job.files):raise web.HTTPNotFound()
+            if not any(item["file"]==name for item in job.files) and not (job.report and job.report["file"]==name):
+                raise web.HTTPNotFound()
             return job,folder/name,name
+        if job.mode=="report":
+            return job,job.download,"REPORT.zip"
+        if job.mode=="audit" and not job.files:
+            return job,job.download,"AUDIT.zip"
         return job,job.download,job.download.name if job.files else f"blackbox-{job.mode}-{job.ident}.zip"
     async def download(req):
         _,path,name=selected(req)
@@ -546,6 +555,16 @@ def panel(rec,peer="172.30.32.2",options=None):
     async def status(req):
         expire()
         s=rec.stats
+        recording="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA")
+        # A small response for mobile polling. Never include private findings here.
+        if req.query.get("view")=="compact":
+            data=dict(status=recording,now=time.time(),oldest=s.get("oldest"),active=False,ident=None)
+            if job and job.mode in ("audit","report") and not job.files:
+                data.update(ident=job.ident,mode=job.mode,active=job.active,interval=job.interval,
+                            phase=job.pressure if job.active and job.pressure else job.phase,
+                            percent=job.percent(),quality=job.quality,cancelling=job.stop.is_set(),
+                            download="./download/"+job.ident if job.download and not job.active else None)
+            return web.json_response(data)
         age=max(0,time.time()-s["oldest"])/3600 if s.get("oldest") else 0
         checkpoint=rec.checkpoint
         details=checkpoint[1] if checkpoint else {}
@@ -563,7 +582,7 @@ def panel(rec,peer="172.30.32.2",options=None):
             config=Path("/config/configuration.yaml").is_file() and "yaml" in sources,
             sources=len(sources),states="states" in sources,missing=sorted(missing),
             percent=s.get("percent",0),daily=s.get("daily",0),storage=s.get("storage",{}))
-        return web.json_response(dict(health=health,preferences=rec.preferences.public(),observation=rec.goal.update(time.time()),status="Ошибка записи" if rec.failed else ("Запись идёт" if rec.online else "Нет связи с HA"),
+        return web.json_response(dict(health=health,preferences=rec.preferences.public(),observation=rec.goal.update(time.time()),status=recording,
             diagnosis=job.diagnosis if job and job.download else None,depth=f"{age:.2f} ч",size=f"{s.get('mib',0)} МиБ",free=f"{s.get('free',0)} МиБ",
             lost=None if stale else s.get("lost",0)+max(0,rec.lost-rec.reported),
             evicted=None if stale else s.get("evicted",0),
@@ -581,17 +600,22 @@ def panel(rec,peer="172.30.32.2",options=None):
             bytes=(job.bytes+(getattr(job,"writing",0) if job.active and not job.approved else 0)) if job else 0,
             done=job.done if job else 0,total=job.total if job else 0,committing=bool(job and job.committing),
             files=job.files if job and job.download else [],
+            report=job.report if job and job.download else None,
             transfer="./transfer/"+job.ident if job and job.download else "",
             download="./download/"+job.ident if job and job.download else "",link=job.link if job else ""))
     async def index(req):
         body=Path(__file__).with_name("ui.html").read_text(encoding="utf8")
-        settings='<a href="./credential">Настроить GitHub</a>' if opts.get("settings_unlocked") else "Для привязки в конфигурации приложения включите «Разрешить ручную отправку в GitHub» и временно «Открыть настройки». Сохраните изменения и откройте панель снова."
-        body=body.replace("@TOKEN@",csrf).replace("@SETTINGS@",settings)
+        body=body.replace("@TOKEN@",csrf)
         return web.Response(text=body,content_type="text/html")
     async def windows(req):
         return web.json_response(await asyncio.to_thread(marks))
     async def diagnosis_view(req):
         expire()
+        if req.query.get("view")=="report":
+            if not (job and not job.active and job.download and job.report_details and
+                    job.mode=="audit" and req.query.get("ident")==job.ident):
+                raise web.HTTPNotFound()
+            return web.json_response(job.report_details)
         if (not job or job.active or not job.download or job.mode!="audit" or not job.diagnosis
                 or not job.local_findings or req.query.get("ident")!=job.ident):
             raise web.HTTPNotFound()

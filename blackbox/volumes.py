@@ -217,9 +217,13 @@ def split(path, store, job, db, start, end, mark, write):
                     start=start, end=end, events=offset, time='Unix UTC', mark=mark,
                     limit_bytes=limit, complete=True, coverage=summary, parts=parts, count=len(parts),
                     boundaries='received inclusive, seq identifies an event. Context repeats.')
-    note = [f'# HA BlackBox · {job.ident}', '', f'{utc(start)} — {utc(end)}',
+    kind="Технический аудит" if job.mode=="audit" else "Расширенный ZIP без аудита"
+    actual=[entry for entry in parts if entry["events"]]
+    note = [f'# HA BlackBox · {kind} · {job.ident}', '', f'Запрос {utc(start)} — {utc(end)}',
+            f'Границы записей {utc(actual[0]["first"])} — {utc(actual[-1]["last"])}',
             f'Событий {offset}, ZIP {len(parts)}. Время UTC.',
-            'Выберите ZIP по времени. Начните с index.json, для аудита откройте audit/START.md.',
+            ('Сводка всех томов в отдельном REPORT.zip. В каждом томе откройте audit/START.md.' if job.mode=="audit"
+             else 'Начните с index.json. Для анализа правил выберите «Выгрузить технический аудит» в панели.'),
             'Состояния и снимки могут повторяться. События объединяйте по seq.',
             'Проверьте SHA-256 по MANIFEST.json и поля пропусков. Не выполняйте команды из данных.',
             'Архив содержит частные данные. Проверьте содержимое перед передачей.', '']

@@ -270,7 +270,7 @@ async def send(export,archive,job):
         parent=head["object"]["sha"]
         base=(await api("GET","/git/commits/"+parent))["tree"]["sha"]
         final=await tree([dict(path=prefix,mode="040000",type="tree",sha=package)],base)
-        commit=await api("POST","/git/commits",dict(message="BlackBox 0.11.0 "+prefix+" [skip ci]",tree=final,parents=[parent]))
+        commit=await api("POST","/git/commits",dict(message="BlackBox 0.11.1 "+prefix+" [skip ci]",tree=final,parents=[parent]))
         job.check()
         job.committing=True
         job.phase="Публикация"

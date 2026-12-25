@@ -238,7 +238,7 @@ class Audit:
                            bool(self.review.changes_seen or (start is not None and self.times.get('yaml',start)>start)))
         self.links=graph(self.src.get('yaml',{}),self.registry,self.updated,check,self.timing)
 
-    def write(self,out,meta,job):
+    def write(self,out,meta,job,extra=None):
         job.phase="Аудит конфигурации и связей"
         s=self.src
         registry=self.registry
@@ -335,6 +335,12 @@ class Audit:
 """
         if self.legacy_sources:
             note+="\nСтарый формат реестров ("+", ".join(sorted(self.legacy_sources))+"). Данные сохранены в snapshots. Для старых записей технические связи могут отсутствовать.\n"
+        if extra:
+            # Keep the five-file audit layout supported by existing schema-5 readers.
+            stats["period"]=extra
+            note=("В activity.json откройте раздел period. Сводка за период — summary, пояснения — schema. "
+                  "Таблица имён names содержит личные данные. Для передачи сводки "
+                  "в меню выберите «Выгрузить обезличенные данные».\n\n"+note)
         meta['audit']=[]
         for name,obj in [('START.md',note),('overview.json',summary),('dependencies.json',links),
                          ('activity.json',stats),('errors.json',s.get('errors',[]))]:

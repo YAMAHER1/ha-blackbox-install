@@ -121,6 +121,28 @@ def joint_outages(starts,registry):
     return result
 
 
+def remember_run(runs,row,seq,cap=2000):
+    """Keep terminal and detailed evidence when a later poll only has a header."""
+    key=tuple(row.get(x) for x in ("domain","rule","run"))
+    if not all(isinstance(v,str) for v in key):
+        return False
+    old=runs.get(key,{})
+    if not old and len(runs)>=cap:
+        return False
+    if old and row.get("outcome")=="running" and old.get("outcome")!="running":
+        return True
+    new={**old,**row,"batch_seq":seq}
+    if not row.get("steps") and old.get("steps"):
+        new["steps"]=old["steps"]
+    errors={s.get("path") for s in new.get("steps") or [] if s.get("error")}
+    errors.update(old.get("step_errors",()))
+    new["step_errors"]=sorted(p for p in errors if isinstance(p,str))[:48]
+    if errors and not old.get("step_error_seq"):
+        new["step_error_seq"]=seq
+    runs[key]=new
+    return True
+
+
 class Findings:
     def __init__(self):
         self.traces={}
@@ -176,10 +198,8 @@ class Findings:
         self.last=t
         self.limited["omitted"]+=body.get("skipped",0)
         for row in body.get("records",[]):
-            if len(self.traces)>=2000 and row["run"] not in self.traces:
+            if not remember_run(self.traces,row,seq):
                 self.limited["over_limit"]+=1
-                continue
-            self.traces[row["run"]]=dict(row,batch_seq=seq)
 
     def report(self,meta,summary,stats,links,registry,review,timing,starts):
         launch_by_context={ref(ctx):(seq,name) for _,_,seq,name,ctx in review.launches if ctx}
@@ -200,6 +220,7 @@ class Findings:
         traces=dict(tail_s=round(meta["end"]-self.last,1) if self.last else None,reads=dict(self.reads),latest_access=self.trace_access,first=self.first,last=self.last,
                     enabled_at_export=self.trace_enabled,limited=dict(self.limited),
                     outcomes=dict(Counter(r["outcome"] for r in active)),runs=active)
+        traces["with_step_errors"]=sum(bool(r.get("step_errors")) for r in active)
         stats["traces"]=traces
         stats["execution"]=timing.finish(meta["end"],links)
         linked={r["launch_seq"]:r for r in active if "launch_seq" in r}
@@ -219,6 +240,7 @@ class Findings:
                     no_launch=execution["counts"].get("no_launch_observed",0),
                     traces=len(active),details=sum(bool(r.get("steps")) for r in active),
                     trace_errors=sum(r["error"] or r["outcome"] in ("failed","error") for r in active),
+                    step_error_runs=traces["with_step_errors"],
                     models=len(trial_rows),feedback=len(links["topology"]["possible_feedback"]),
                     conflicts=len(stats["review"]["opposite_commands"]),series=len(stats["recurrence"]["series"]),
                     channels=len(channels),channel_flags=sum(bool(r["flags"]) for r in channels),

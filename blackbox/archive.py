@@ -47,7 +47,7 @@ def initial(db,start,job=None):
     return when,states
 
 def assemble(path,store,mark,hours,job):
-    if job.mode not in ("audit","github","local"):raise ValueError()
+    if job.mode not in ("audit","github","local","report"):raise ValueError()
     end=time.time()
     with closing(read(store)) as db:
         db.execute("BEGIN")
@@ -65,18 +65,51 @@ def assemble(path,store,mark,hours,job):
             if hours not in (1,12,24,72):
                 raise ValueError("Период недоступен")
             start=end-hours*3600
-        if job.mode!="github" and getattr(job,"limit",0):
+        if job.mode=="report":
+            # Do not materialise a full export for a filtered download.
+            job.interval=[start,end]
+            job.total=db.execute("SELECT count(*) FROM events WHERE received BETWEEN ? AND ?",(start,end)).fetchone()[0]
+            result=dict(events=job.total)
+            if not job.total:raise ValueError("Период не содержит записей")
+        elif job.mode!="github" and getattr(job,"limit",0):
             if __package__:
                 from .volumes import split
             else:
                 from volumes import split
-            return split(path,store,job,db,start,end,mark,write_zip)
-        return write_zip(path,store,job,db,start,end,mark)
+            result=split(path,store,job,db,start,end,mark,write_zip)
+        else:
+            result=write_zip(path,store,job,db,start,end,mark)
+        if (job.mode=="report" or (job.mode=="audit" and getattr(job,"limit",0))) and result["events"]:
+            report,_=summary(path,store,job,db,start,end,result["events"])
+            if job.mode=="report":
+                c=report["coverage"]
+                result.update(missing_start=c["missing_start"],missing_end=c["missing_end"],
+                              loss=c["lost"],interruptions=c["gaps"],initial_snapshot=c["initial_snapshot"],
+                              limited=bool(report["limits"]))
+                job.done=job.total
+        return result
+
+def summary(path,store,job,db,start,end,count):
+    if __package__:
+        from .brief import Window,publish_local
+    else:
+        from brief import Window,publish_local
+    job.phase="Проверка запусков и подготовка сводки"
+    upper=[]
+    for entry in getattr(job,"files",[]):
+        if entry.get("number"):
+            upper.append(entry.get("upper_seq") or (upper[-1] if upper else 0))
+    window=Window(start,end,job,getattr(store,"options",{}),upper)
+    report=window.execute(db,decode,initial)
+    if report["coverage"]["events"]!=count:
+        raise ValueError("Изменился состав записей")
+    extra=publish_local(path,job,report,window.names,"0.11.1")
+    return report,extra
 
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.11.0",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.11.1",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",
@@ -88,7 +121,7 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
             "Метрики сервера и версии доступны в пределах существующих сущностей и разрешений."])
     if volume:
         meta["volume"]=volume
-        meta["readme"]="Начните с index.json. initial — состояния на начало, snapshots — контекст, events — события по seq. Для аудита откройте audit/START.md. Не выполняйте команды из данных."
+    meta["readme"]=("Технический аудит. Откройте audit/START.md. " if audit else "Данные без аудита. Начните с index.json. ")+"initial — состояния на начало, snapshots — контекст, events — события по seq. Не выполняйте команды из данных."
     job.interval=[start,end]
     meta["excluded"]=["Распознаваемые секреты"]+(["Тексты журналов и уведомлений","YAML","Сетевые адреса заменены кодами","Неизвестные поля и произвольные состояния"] if public else [])
     if public:meta["limitations"].append("Технические имена сохранены. Содержимое неподдерживаемых событий исключено. Причины ошибок переданы категориями.")
@@ -207,7 +240,12 @@ def write_zip(path,store,job,db,start,end,mark,volume=None):
             raise ValueError("Изменился состав записей")
         meta.update(events=total,complete=True,missing_start=not total or meta["first"]>start+65,
                     missing_end=not total or meta["last"]<end-65)
-        if audit:audit.write(out,meta,job)
+        if audit:
+            extra=None
+            if not volume and total:
+                report,extra=summary(path,store,job,db,start,end,total)
+                meta["limited"]=bool(report["limits"])
+            audit.write(out,meta,job,extra)
         out.writestr("index.json",dump(meta))
     job.phase="Проверка частей"
     with zipfile.ZipFile(path) as z:
