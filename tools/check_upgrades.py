@@ -56,6 +56,7 @@ PINNED = {
     "v0.10.0": "3248a3819d77235eac0ae8b4129eb41fa4c7bcd0",
     "v0.11.0": "9418a288bffffffdfc2311857213bd717a6a8795",
     "v0.11.1": "be6b5cabfebe0527c3e0e90dad754f36f8bf49c0",
+    "v0.11.2": "80f859ede5e29140f64ac81072a44c770477a06c",
 }
 here = contract(
     {

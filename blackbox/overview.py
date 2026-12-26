@@ -9,11 +9,16 @@ from collections import Counter, defaultdict, deque
 from contextlib import closing
 
 if __package__:
-    from .archive import decode, read
+    from .diagnostic_metrics import settings, group_id, IncidentLog
+else:
+    from diagnostic_metrics import settings, group_id, IncidentLog
+
+if __package__:
+    from .archive import decode, read, initial
     from .ha_traces import path as step_path, stamp, ref
     from .telemetry import obj, rows
 else:
-    from archive import decode, read
+    from archive import decode, read, initial
     from ha_traces import path as step_path, stamp, ref
     from telemetry import obj, rows
 
@@ -82,7 +87,12 @@ def snapshot(db, src, end):
 
 
 class View:
-    def __init__(self, start, end):
+    def __init__(self, start, end, options=None):
+        self.params = settings(options)
+        self.incidents = IncidentLog(self.params["incident_window_s"], 12000)
+        self.sources, self.device_labels, self.cards = {}, {}, {}
+        self.last_trace = None
+        self.snapshot_counts = None
         self.start, self.end = start, end
         self.groups, self.reg, self.labels, self.values = {}, {}, {}, {}
         self.charts = defaultdict(dict)
@@ -112,23 +122,93 @@ class View:
                 entries=Counter(),
                 affected=[],
                 count=0,
-                events=deque(maxlen=32),
+                events=[],
                 guide=GUIDE.get(key, DEFAULT),
                 basic=key not in GUIDE,
                 info={},
             )
         return self.groups[key]
 
-    def finding(self, key, at, title, detail="", uid="", advice=""):
+    def finding(self, key, at, title, detail="", uid="", advice="", source=None, seq=None):
         if not self.start <= at <= self.end:
             return
         group = self.group(key)
-        group["count"] += 1
-        event = dict(
-            at=at, title=title, name=self.labels.get(uid, uid), detail=detail, advice=advice or group["guide"]
-        )
-        group["events"].append(event)
+        ident = (key, title, source or uid)
+        event = self.cards.get(ident)
+        if event is None:
+            if len(self.cards) >= 8192:
+                self.notes.add("Достигнут предел групп замечаний. Уменьшите период.")
+                return
+            group["count"] += 1
+            event = dict(
+                at=at,
+                first_at=at,
+                title=title,
+                name=self.labels.get(uid, uid),
+                detail=detail,
+                advice=advice or group["guide"],
+                episodes=0,
+                examples=deque(maxlen=self.params["example_limit"]),
+            )
+            self.cards[ident] = event
+            group["events"].append(event)
+        event["episodes"] += 1
+        event["first_at"] = min(at, event["first_at"])
+        example = dict(at=at, seq=seq if seq is not None else self.seq)
+        if at >= event["at"]:
+            event.update(example, detail=detail)
+            event.pop("until", None)
+        event["examples"].append(example)
         return event
+
+    def seed(self, db, since):
+        anchor = db.execute("SELECT payload FROM anchors WHERE boundary=?", (since,)).fetchone()
+        states = decode(anchor[0]) if anchor else initial(db, since)[1]
+        for uid, row in (states or {}).items():
+            if uid in self.sources and obj(row).get("state") == "unavailable":
+                self.incidents.begin(self.sources[uid], uid, since, None, True)
+
+    def outage_cards(self):
+        if self.last is None:
+            return
+        self.incidents.stop(
+            self.last if self.end - self.last > 65 else self.end,
+            "gap" if self.end - self.last > 65 else "at_end",
+        )
+        if self.incidents.omitted:
+            self.notes.add("Достигнут предел эпизодов. Сузьте период для точных итогов.")
+        for (domain, identity), records, members, summary in self.incidents.grouped():
+            # Constant absences already appear in the affected device list.
+            if not summary["transitions"]:
+                continue
+            last = records[-1]
+            uid = last["first_uid"]
+            event = self.finding(
+                domain,
+                last["at"],
+                "Стало недоступно",
+                "Общий интервал без двойного счёта. Совпадение по времени не устанавливает причину.",
+                uid,
+                source=identity,
+                seq=last["seq"],
+            )
+            if event is None:
+                continue
+            event.update(summary)
+            event["name"] = self.device_labels.get(uid) or (
+                self.labels.get(uid) if len(members) == 1 else ""
+            )
+            event["examples"] = [
+                dict(
+                    at=r["at"],
+                    seq=r["seq"],
+                    until=None if r.get("open_end") else r["end"],
+                    initial=r["initial"],
+                )
+                for r in records[-self.params["example_limit"] :]
+            ]
+            if not last.get("open_end"):
+                event["until"] = last["end"]
 
     def signal(self, key, uid, name, unit, value, at):
         v = numeric(value)
@@ -174,15 +254,22 @@ class View:
                 continue
             did = clean(r.get("device_id"))
             self.reg[uid] = key
+            self.sources[uid] = key, group_id(uid, r)
+            if did and names.get(did):
+                self.device_labels[uid] = names[did]
             g = self.group(key)
             g["entities"] += 1
             if did:
                 g["devices"].add(did)
-            self.labels[uid] = clean(r.get("name")) or clean(r.get("original_name")) or names.get(did) or uid
+            self.labels[uid] = (
+                clean(r.get("name")) or clean(r.get("original_name")) or names.get(did) or uid
+            )
         states = get("states")
         self.anchor = self.observed.get("states", 0)
         if not isinstance(states, list):
             self.notes.add("Нет снимка состояний.")
+        if isinstance(states, list):
+            self.snapshot_counts = sum(r.get("state") in BAD for r in rows(states, 100000))
         for r in rows(states, 100000):
             uid = clean(r.get("entity_id"))
             attrs = obj(r.get("attributes"))
@@ -213,7 +300,9 @@ class View:
         if len(versions) > 96:
             self.notes.add("ZHA · показаны последние 96 изменившихся снимков.")
         for (ident,) in reversed(versions[:96]):
-            at, payload = db.execute("SELECT observed,payload FROM versions WHERE id=?", (ident,)).fetchone()
+            at, payload = db.execute(
+                "SELECT observed,payload FROM versions WHERE id=?", (ident,)
+            ).fetchone()
             self.zigbee(at, decode(payload), names)
 
     def zigbee(self, at, data, names):
@@ -248,12 +337,24 @@ class View:
         timeout = key == "modbus" and re.search(
             r"timeout|timed out|no response|не ответил", str(row.get("message"))[:1500], re.I
         )
-        if not timeout and level not in ("ERROR", "CRITICAL"):
+        backup = key == "backup" and re.search(
+            r"backup agents?.{0,400}(?:not available|unavailable)", str(row.get("message"))[:1800], re.I
+        )
+        if not timeout and not backup and level not in ("ERROR", "CRITICAL"):
             return
         token = (key, int(at), bool(timeout))
         if token in self.seen or len(self.seen) >= 4096:
             return
         self.seen.add(token)
+        if backup:
+            self.finding(
+                key,
+                at,
+                "Хранилище копий недоступно",
+                "HA сообщил о недоступности получателя резервной копии.",
+                advice="Проверьте, где сохранена копия и можно ли её восстановить отдельно от сервера.",
+            )
+            return
         self.finding(
             key,
             at,
@@ -276,18 +377,25 @@ class View:
             self.signal(key, uid, self.labels[uid], "LQI", val, at)
         if initial:
             return
-        if val in BAD and before not in BAD and uid not in self.pending:
-            self.pending[uid] = self.finding(
-                key,
-                at,
-                "Стало недоступно" if val == "unavailable" else "Состояние неизвестно",
-                "Смена состояния в HA. Причина по одному событию неизвестна.",
-                uid,
-            )
-        elif val and val not in BAD and uid in self.pending:
-            event = self.pending.pop(uid)
-            if event:
-                event["until"] = at
+        if val == "unavailable":
+            if before != val:
+                self.incidents.begin(self.sources[uid], uid, at, self.seq)
+            self.pending.pop(uid, None)
+        else:
+            self.incidents.close(uid, at, self.seq if val and val not in BAD else None)
+            if val == "unknown" and before not in BAD and uid not in self.pending:
+                self.pending[uid] = self.finding(
+                    key,
+                    at,
+                    "Состояние неизвестно",
+                    "HA получил неизвестное значение. Проверьте датчик и источник данных.",
+                    uid,
+                )
+            elif val and val not in BAD and uid in self.pending:
+                event = self.pending.pop(uid)
+                if event:
+                    event["until"] = at
+                    event["examples"][-1]["until"] = at
         if key == "esphome" and val not in BAD and before not in BAD:
             boot = attrs.get("device_class") == "timestamp" and ("boot" in uid or "uptime" in uid)
             reset = (
@@ -313,11 +421,14 @@ class View:
             if len(self.breaks) < 1024:
                 self.breaks.append(at)
             self.stats["gaps"] += 1
+            self.incidents.stop(self.last or at)
             self.pending.clear()
             self.commands.clear()
             self.finding(
                 "_recording", at, "Граница записи", "Перезапуск, потеря событий или перерыв в журнале."
             )
+        if self.first == at and self.seq is None and at - self.start > 65:
+            self.incidents.stop(self.start)
         self.seq, self.boot, self.last = seq, boot, at
         self.stats["events"] += 1
         data = obj(body.get("data"))
@@ -328,6 +439,7 @@ class View:
             if data.get("new_state") is None:
                 if at >= self.anchor:
                     self.values.pop(uid, None)
+                self.incidents.close(uid, at)
                 self.pending.pop(uid, None)
             else:
                 self.state(uid, obj(data.get("new_state")), obj(data.get("old_state")), at)
@@ -354,7 +466,13 @@ class View:
                 and not body.get("disabled_by")
                 and body.get("state") in ("setup_error", "setup_retry", "migration_error", "failed_unload")
             ):
-                self.finding(key, at, "Сбой загрузки интеграции", "Проверьте состояние записи и журнал HA.")
+                self.finding(
+                    key,
+                    at,
+                    "Сбой загрузки интеграции",
+                    "Проверьте состояние записи и журнал HA.",
+                    source=clean(body.get("entry_id")),
+                )
         elif kind == "call_service":
             targets = obj(data.get("service_data")).get("entity_id")
             targets = targets if isinstance(targets, list) else [targets]
@@ -365,7 +483,7 @@ class View:
                     continue
                 prev = self.commands.pop(target, None)
                 if data.get("service") == "turn_on":
-                    if prev is not None and 0 <= at - prev <= 30:
+                    if prev is not None and 0 <= at - prev <= self.params["repeat_command_s"]:
                         self.finding(
                             self.reg.get(target, "automation"),
                             at,
@@ -377,6 +495,7 @@ class View:
                     if len(self.commands) < 10000:
                         self.commands[target] = at
         elif kind == "trace_batch":
+            self.last_trace = at
             for row in rows(body.get("records")):
                 steps = [step_path(s.get("path")) for s in rows(row.get("steps")) if s.get("error")]
                 token = tuple(clean(row.get(k)) for k in ("domain", "rule", "run"))
@@ -395,6 +514,7 @@ class View:
                         "Ошибка выполнения",
                         "Шаг " + step if step else "В трассе HA отмечена ошибка.",
                         self.trace_names.get(token[1], ""),
+                        source=(token[1], step),
                     )
         elif kind == "zha_radio" and obj(body.get("energy")):
             info = self.group("zha")["info"]
@@ -438,6 +558,12 @@ class View:
                 g[value] += 1
                 if len(g["affected"]) < 24:
                     g["affected"].append(dict(name=self.labels[uid], state=value))
+        self.outage_cards()
+        tail = round(self.end - self.last_trace, 3) if self.last_trace else None
+        if tail is not None and tail > self.params["trace_tail_s"]:
+            self.notes.add(
+                f"Последнее чтение трасс за {tail} с до конца. Поздние запуски могли не попасть в выборку."
+            )
         graphs = []
         for (key, uid, name, unit), pts in self.charts.items():
             samples = [pts[i] for i in sorted(pts)]
@@ -445,7 +571,10 @@ class View:
         groups = list(self.groups.values())
         for g in groups:
             g["devices"] = len(g["devices"])
-            g["events"] = sorted(g["events"], key=lambda e: -e["at"])
+            g["occurrences"] = sum(x["episodes"] for x in g["events"])
+            g["events"] = sorted(g["events"], key=lambda e: -e["at"])[: self.params["timeline_limit"]]
+            for event in g["events"]:
+                event["examples"] = sorted(event["examples"], key=lambda x: -x["at"])
             g["issue"] = bool(
                 g["count"]
                 or g["unavailable"]
@@ -461,6 +590,10 @@ class View:
             start=self.start,
             end=self.end,
             observed=self.observed,
+            snapshot_at=self.anchor or None,
+            snapshot_bad=self.snapshot_counts,
+            trace_tail_s=tail,
+            analysis=self.params,
             first=self.first,
             last=self.last,
             groups=groups,
@@ -474,7 +607,7 @@ class View:
 def build(store, start, end, busy=lambda: False):
     if not 0 < start < end <= time.time() + 1 or end - start > 72 * 3600 + 0.001:
         raise ValueError("Недопустимый период")
-    view = View(start, end)
+    view = View(start, end, getattr(store, "options", {}))
     deadline = time.monotonic() + 12
     with closing(read(store)) as db:
         db.execute("BEGIN")
@@ -493,6 +626,8 @@ def build(store, start, end, busy=lambda: False):
                 "Большой журнал. Видна только последняя часть событий. Сузьте период или выгрузите аудит."
             )
         since, skip = floor or (start, -1)
+        if not floor:
+            view.seed(db, since)
         for i, (seq, t, boot, kind, raw) in enumerate(
             db.execute(
                 """SELECT seq,received,boot,kind,body

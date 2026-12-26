@@ -103,6 +103,12 @@ background:radial-gradient(var(--line) .8px,transparent 1px) 0 0/18px 18px,var(-
 #diagnostics [role=switch]:checked{background:#008378}
 #diagnostics [role=switch]:checked::before{transform:translateX(20px)}
 #diagnostics [role=switch]:disabled{opacity:.55}
+#analysisSettings .grid label{display:grid;grid-template-columns:minmax(0,1fr) 80px;gap:4px 10px;align-items:center;font-size:14px;line-height:1.35;padding:9px 0;border-top:1px solid var(--line)}
+#analysisSettings .grid small{grid-column:1;font-size:12px}
+#analysisSettings .grid input{grid-column:2;grid-row:1/3;min-width:0;width:100%;text-align:center}
+#analysisSettings .grid{row-gap:0;column-gap:24px}
+#analysisSettings .row button{flex:1 0 auto}
+#focusCards button{margin:6px 0}
 #diagnostics input[list]{display:block;margin-top:5px;width:100%}
 .prefBlock,#prefMore{border-top:1px solid var(--line);padding-top:12px}
 #prefMore[open]>*:not(summary){margin-top:10px}
@@ -160,6 +166,21 @@ html{scroll-padding-top:12px}
 <small id="traceStatus"></small>
 </details>
 <small id="prefWarning" role="alert" hidden>Часть настроек не удалось прочитать. Проверьте действующие значения.</small>
+<details id="analysisSettings"><summary>Лента и технический аудит</summary>
+<small>Изменения применятся к следующему расчёту. На запись событий и работу устройств эти параметры не влияют.</small>
+<div class="grid">
+<label>Объединять переходы в пределах, с<input type="number" id="incident_window_s" min="0" max="10" step="1" required inputmode="numeric" disabled><small>0…10 · обычно 1</small></label>
+<label>Сравнений в аудите<input type="number" id="comparison_limit" min="32" max="2000" step="1" required inputmode="numeric" disabled><small>32…2000 · обычно 500</small></label>
+<label>Групп на интеграцию<input type="number" id="timeline_limit" min="8" max="80" step="1" required inputmode="numeric" disabled><small>8…80 · обычно 32</small></label>
+<label>Примеров в группе<input type="number" id="example_limit" min="1" max="12" step="1" required inputmode="numeric" disabled><small>1…12 · обычно 5</small></label>
+<label>Повтор включения на пульте, с<input type="number" id="repeat_command_s" min="1" max="120" step="1" required inputmode="numeric" disabled><small>1…120 · обычно 30</small></label>
+<label>Порог предупреждения о трассах, с<input type="number" id="trace_tail_s" min="5" max="300" step="1" required inputmode="numeric" disabled><small>5…300 · обычно 45</small></label>
+</div>
+<small>При значении 0 каждый переход образует отдельный эпизод. Повторы одного источника остаются в общей карточке. Лимит сравнений распределяется между устройствами.</small>
+<label class="switchRow"><strong>Сразу показывать наблюдения P3</strong><input id="show_observations" type="checkbox" role="switch" disabled></label>
+<div class="row"><button id="analysisSave" disabled>Сохранить параметры</button><button id="analysisReset" disabled>Взять из HA</button></div>
+<small id="analysisMessage" aria-live="polite"></small>
+</details>
 <details id="prefMore"><summary>Устройства, кнопки и канал Wi-Fi</summary>
 <div class="row"><small id="pickStatus"></small><button id="pickRefresh">Обновить список</button></div>
 <datalist id="entityChoices"></datalist><datalist id="sensorChoices"></datalist><datalist id="addressChoices"></datalist>
@@ -511,12 +532,12 @@ function renderModules(h){
  }
 }
 // Diagnostic controls use saved values. Never rewrite unfinished inputs on a status poll.
-const prefNames={auto_diagnostics:'автодиагностика',z2m_inventory:'реестр',feedback:'обратная связь',z2m_nodes:'счётчики',trace_capture:'трассы',colocated:'пары',critical_loads:'нагрузки',z2m_buttons:'кнопки',wifi_channel_entity:'канал Wi-Fi'};
+const prefNames={incident_window_s:'объединять переходы в пределах, с',comparison_limit:'сравнений в аудите',timeline_limit:'групп на интеграцию',example_limit:'примеров в группе',repeat_command_s:'повтор включения на пульте, с',trace_tail_s:'порог предупреждения о трассах, с',show_observations:'сразу показывать p3',auto_diagnostics:'автодиагностика',z2m_inventory:'реестр',feedback:'обратная связь',z2m_nodes:'счётчики',trace_capture:'трассы',colocated:'пары',critical_loads:'нагрузки',z2m_buttons:'кнопки',wifi_channel_entity:'канал Wi-Fi'};
 let prefRendered='',prefSaving=false,pickGeneration=0,pickBase,saveTimer;
 function prefEntries(key){return (state.preferences.values[key]||'').split(',').filter(Boolean)}
 function prefControls(){
- const busy=!online||!state.preferences||pending||prefSaving||(state.active&&state.mode==='audit');
- for(const el of $('diagnostics').querySelectorAll('button:not(#goBridge):not(#pickRefresh),input[role=switch]'))el.disabled=!!busy;
+ const busy=!online||!state.preferences||pending||prefSaving||(state.active&&['audit','report'].includes(state.mode));
+ for(const el of $('diagnostics').querySelectorAll('button:not(#goBridge):not(#pickRefresh),input[role=switch],#analysisSettings input'))el.disabled=!!busy;
 }
 async function setPref(key,value,fields=[]){
  if(prefSaving||pending||!online||!state.preferences){if(state.preferences)renderPrefs(state);return}
@@ -530,8 +551,33 @@ async function setPref(key,value,fields=[]){
   show('prefResult',true);clearTimeout(saveTimer);
   saveTimer=setTimeout(()=>show('prefResult',false),4500);
  }
+ if(saved&&key==='reset')fillAnalysis(state.preferences);
  renderPrefs(state);
+ return saved;
 }
+const analysisKeys=['incident_window_s', 'comparison_limit', 'timeline_limit', 'example_limit', 'repeat_command_s', 'trace_tail_s'];
+let analysisDirty=false,analysisRevision='';
+function fillAnalysis(p){
+ for(const k of analysisKeys)$(k).value=p.values[k];
+ $('show_observations').checked=p.values.show_observations;
+ analysisRevision=p.revision;analysisDirty=false;
+}
+$('analysisSettings').oninput=()=>{analysisDirty=true;txt('analysisMessage','Изменения ещё не сохранены.')};
+async function saveAnalysis(reset){
+ const values={show_observations:$('show_observations').checked};
+ if(!reset)for(const k of analysisKeys){
+  if(!$(k).reportValidity())return;
+  values[k]=Number($(k).value);
+ }
+ if(!reset&&analysisRevision!==state.preferences.revision){
+  fillAnalysis(state.preferences);txt('analysisMessage','Прочитаны актуальные значения. Повторите изменения.');return;
+ }
+ const saved=await setPref('analysis',reset?'ha':JSON.stringify(values));
+ if(saved){fillAnalysis(state.preferences);txt('analysisMessage',reset?'Применены настройки анализа из HA.':'Сохранено. Вернитесь к пульту или создайте новый аудит.')}
+ else txt('analysisMessage','Не удалось сохранить. Проверьте параметры и соединение.');
+}
+$('analysisSave').onclick=()=>saveAnalysis(false);
+$('analysisReset').onclick=()=>saveAnalysis(true);
 function appendPref(key,fields,sep){
  const parts=fields.map(id=>$(id).value.trim());
  if(parts.some(v=>!v||v.includes(','))){error('Заполните все поля. Для каждой записи используйте отдельное добавление.');return}
@@ -635,6 +681,8 @@ function renderPrefs(v){
  txt('buttonNote',z.invalid?.includes('button')?'Не удалось подключить часть кнопок. Проверьте подписки HA.':z.base?'Базовая тема MQTT · '+z.base:'Для чтения кнопок подключите Zigbee2MQTT.');
  txt('adminSettings','В конфигурации приложения HA меняются лимит базы ('+(h.auto?'авто':h.cap+' МиБ')+'), резерв ('+h.reserve+' МиБ), защита диска ('+(h.disk_guard?'вкл.':'выкл.')+'), доступ к GitHub ('+(h.github?'вкл.':'выкл.')+') и блокировка служебных действий ('+(h.unlocked?'снята':'включена')+').');
  if(prefRendered!==p.revision){
+  if(!analysisDirty)fillAnalysis(p);
+  else if(analysisRevision!==p.revision)txt('analysisMessage','Параметры изменились. Сверьте значения перед сохранением.');
   prefRendered=p.revision;
   for(const key of ['colocated','critical_loads','z2m_buttons','feedback']){
    const list=$('list_'+key),items=prefEntries(key);list.replaceChildren();
@@ -899,11 +947,17 @@ function drawDetails(data,clearList,loads){
   for(const c of p.channels)simple('div',pane,[c.entity_id,status[c.status],evidence[c.evidence],c.rhythm?.samples?'Интервал отчётов HA по снимкам ~'+c.rhythm.median_s+' с':'',c.mqtt_live!=null?'MQTT '+c.mqtt_live+' · из кеша '+c.mqtt_cached:'',...(c.flags||[]).map(k=>flags[k]||k)].filter(Boolean).join(' · '));
  });
  const cause={multiple_platforms:'несколько платформ',shared_gateway:'общий шлюз',shared_integration:'общая интеграция',undetermined:'нет общей привязки'};
- simple('div',outages,'Канальных эпизодов в выборке · '+data.episodes.length+'. Одновременность не устанавливает причину. Одно событие может попасть в несколько интервалов.');
+ const sel=data.selection;
+ if(sel){
+  simple('div',outages,'Сравнения каналов · '+sel.shown+' из '+sel.eligible+' · вне выборки '+sel.omitted+'. Устройства · '+sel.represented+' из '+sel.devices+'.');
+  simple('small',outages,'Сначала по одному примеру на устройство. Без подходящего устройства · '+sel.without_device+'. Одновременность не устанавливает причину.');
+  if(sel.source_limit_hits)simple('small',outages,'Исчерпан лимит источников. Итоги неполные.');
+ }
  for(const c of data.clusters.slice(0,12))simple('small',outages,fmt(c.at)+' · за '+c.window_s+' с · устройств '+c.devices+' · '+cause[c.hypothesis]+' · '+c.examples.slice(0,3).join(', '));
  const end={gap:'запись прервалась',open:'конец не виден',recovered:'восстановлено',unknown:'результат неизвестен'};
  page(outages,data.episodes,(row,e)=>{
   row.textContent=e.entity_id+' · '+fmt(e.start)+(e.seq?'':' · уже недоступно в начале')+' · '+e.duration_s+' с · '+end[e.outcome];
+  if(e.seq)simple('small',row,'Запись №'+e.seq+(e.end_seq?' · завершение №'+e.end_seq:''));
   if(e.peer)simple('small',row,[e.peer,...(e.basis||[e.reason]).map(k=>watchBasis[k]||k),e.activity?'есть обновление HA':'обновлений HA за это время не видно',e.peer_mqtt_seq?'публикация MQTT №'+e.peer_mqtt_seq:''].filter(Boolean).join(' · '));
   if(e.mqtt_seq)simple('small',row,'От этого устройства была публикация MQTT №'+e.mqtt_seq);
  });
@@ -923,21 +977,41 @@ function drawFocus(d){
  const c=d.counts;
  txt('focusInfo','Среди включённых сработали '+(c.ran||0)+' из '+(c.on||0)+'. Все активные триггеры распознаны у '+(c.all||0)+', часть у '+(c.partial||0)+'. Запусков со связанными шагами '+(c.linked_steps||0)+' из '+(c.launches||0)+'.'+(d.partial?' Есть ограничения записи или анализа.':''));
  const box=$('focusCards');box.replaceChildren();
+ const trace=d.trace_coverage,values=d.state_counts,logs=d.error_counts;
+ if(trace?.warning)simple('p',box,trace.tail_s==null?'Нет данных о чтении трасс.':'Последняя попытка чтения трасс за '+trace.tail_s+' с до конца. Недавние запуски могли не попасть в аудит.');
+ if(values)simple('small',box,'Снимок · '+(values.snapshot_at?fmt(values.snapshot_at):'нет данных')+' · неизвестно или недоступно '+(values.snapshot_bad??'—')+'. К концу окна '+fmt(values.window_end)+' недоступно '+values.unavailable+', неизвестно '+values.unknown+'.');
+ if(logs)simple('small',box,'Прирост счётчиков журнала · между соседними снимками внутри периода '+(logs.adjacent??'—')+', между крайними '+(logs.first_last??'—')+', с опорным снимком '+logs.including_baseline+'.');
  if(!d.cards.length)simple('p',box,'По поддержанным проверкам замечаний нет. Неиспытанные функции остаются непроверенными.');
  const ids=new Map(d.automations.map(item=>[item.entity_id,item.name]));
- let n=0;
+ let n=0,all=!!d.analysis?.show_observations,cards=[];
+ const urgent=d.cards.filter(i=>i.priority<=2),low=d.cards.length-urgent.length;
+ if(d.cards.length){
+  const summary=simple('div',box,'P1 · '+urgent.filter(i=>i.priority===1).length+'   /   P2 · '+urgent.filter(i=>i.priority===2).length+'   /   P3 · '+low);
+  if(low){
+   simple("br",summary,"");
+   const toggle=simple('button',summary,'');
+   const apply=()=>{toggle.textContent=all?'Скрыть наблюдения P3':'Показать наблюдения P3 · '+low;toggle.setAttribute('aria-expanded',String(all))};
+   apply();toggle.onclick=()=>{all=!all;apply();renderCards()};
+  }
+ }
+ const listCards=simple('div',box,'');listCards.className='prefBlock';
+ function renderCards(){
+  n=0;listCards.replaceChildren();cards=all?d.cards:urgent;
+  if(!cards.length&&low)simple('p',listCards,'Замечаний P1 и P2 нет. Наблюдения можно развернуть.');
+  page();
+ }
  function page(){
-   for(const issue of d.cards.slice(n,n+6)){
-    const card=simple('article',box,'');card.dataset.level=issue.priority;
+   for(const issue of cards.slice(n,n+6)){
+    const card=simple('article',listCards,'');card.dataset.level=issue.priority;
     simple('span',card,['','Приоритетная проверка','Проверить','Наблюдение'][issue.priority]).className='tag';
     simple('b',card,issue.name+' · '+issue.finding);
-    simple('small',card,issue.entity_id);
+    simple('small',card,issue.entity_id+(issue.occurrences?' · повторений '+issue.occurrences:''));
     simple('p',card,issue.evidence);
     simple('div',card,issue.next);
    }
-   n+=6;if(n<d.cards.length){const more=simple('button',box,'Ещё замечания · '+(d.cards.length-n));more.onclick=()=>{more.remove();page()}};
+   n+=6;if(n<cards.length){const more=simple('button',listCards,'Ещё замечания · '+(cards.length-n));more.onclick=()=>{more.remove();page()}};
  }
- page();
+ renderCards();
  function clearList(id){
    const el=$(id);el.replaceChildren(el.querySelector('summary'));return el;
  }
@@ -1052,7 +1126,7 @@ function auditStatus(v){
  txt('ruleCount',d.supported+' из '+d.active);
  txt('traceCount',d.traces);txt('seriesCount',d.series);txt('flagCount',d.channel_flags);
  txt('runSummary','Возможных срабатываний — '+d.windows+'. Совпало с запуском по контексту или времени — '+d.matched+
-    '. Запуск не найден, нужна проверка — '+d.no_launch+'. Ошибок в трассах — '+d.trace_errors+'.');
+    '. Запуск не найден, нужна проверка — '+d.no_launch+'. Общих ошибок запуска — '+d.trace_errors+'. Запусков с ошибкой шага — '+(d.step_error_runs||0)+'.');
  txt('auditGuide',(d.analysis_limited?'Дополнительный разбор ограничен. ':'')+'Охват учитывает правила хотя бы с одним распознанным триггером. Моделей повторного пуска — '+d.models+
     '. Подробности и ограничения — в audit/START.md.');
 }
@@ -1091,6 +1165,6 @@ async function refresh(force=false){
  finally{if(refreshing===rev)refreshing=0}
  bounds()
 }
-if(location.hash==='#net'||location.hash==='#watchBox')$(location.hash.slice(1)).open=true;
+if(['#net','#watchBox','#analysisSettings'].includes(location.hash))$(location.hash.slice(1)).open=true;
 refresh();setInterval(()=>refresh(),2200)
 </script><script src="./radio/map.js"></script></html>

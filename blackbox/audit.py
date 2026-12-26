@@ -1,9 +1,15 @@
 """Local-only review of redacted snapshots and facts observed within the selected window."""
 import re
 import hashlib
+from datetime import datetime, timezone
 import json
 from collections import Counter,defaultdict
 import yaml
+if __package__:
+    from .diagnostic_metrics import settings, GLOSSARY, ErrorCounts
+else:
+    from diagnostic_metrics import settings, GLOSSARY, ErrorCounts
+
 if __package__:
     from . import diagnosis, insights
     from .scenarios import inspect_rule
@@ -148,11 +154,17 @@ class Audit:
         self.site=None
         self.evidence=Evidence()
         self.last_state_snapshot=None
+        self.log_counts=None
+
+    def set_window(self,start):
+        self.log_counts=ErrorCounts(start)
 
     def snapshot(self,t,src,obj):
         self.history.snapshot(t,src,obj)
         self.review.snapshot(t,src,obj)
         self.findings.snapshot(t,src,obj)
+        if src=="errors" and self.log_counts:
+            self.log_counts.add(t,obj)
         if src in ('entities','devices','states','areas','core','integrations','zigbee','versions','errors','yaml','services','collection','repairs','labels','floors','zha_groups','z2m_inventory'):
             # Pre-v5 inventories are keyed by anonymous IDs. They remain intact
             # in snapshots, but cannot provide present-day HA entity links.
@@ -286,8 +298,31 @@ class Audit:
             without_observed_launches=sorted(e for e in states if e.startswith(('script.','automation.')) and e not in self.launches))
         stats["review"]=self.review.result(links,states,registry,meta["end"],self.timing.rows)
         diagnostic_note=self.findings.report(meta,summary,stats,links,registry,self.review,self.timing,self.recurrence.starts)
+        log=self.log_counts.summary() if self.log_counts else ErrorCounts(meta['start']).summary()
+        log["including_baseline"]=sum(n for _,n in summary["error_counter_increases"])
+        summary["error_counts"]=log
+        traces=stats["traces"]
+        params=settings(self.options)
+        tail=round(meta['end']-traces['last'],3) if traces["last"] else None
+        warning=tail is None or tail>params["trace_tail_s"]
+        trace_info=dict(tail_s=tail,last_read_at=traces["last"],threshold_s=params["trace_tail_s"],
+                        step_errors=traces["with_step_errors"],warning=warning)
+        last_states=s.get("states")
+        sample_at=self.times.get("states")
+        bad_snapshot=sum(x.get("state") in ("unavailable","unknown") for x in last_states) if last_states is not None else None
+        totals=dict(snapshot_at=sample_at,snapshot_bad=bad_snapshot,window_end=meta["end"],last_event=meta.get("last"),
+                    unavailable=len(summary["end_states"]["unavailable"]),unknown=len(summary["end_states"]["unknown"]),
+                    restored=len(summary["end_states"]["restored"]),transitions=sum(self.offline.values()))
+        summary.update(state_counts=totals,trace_coverage=trace_info,analysis=params,
+                       glossary=dict(GLOSSARY,state_counts="snapshot_bad относится к последнему сохранённому снимку. "
+                                     "Итог включает последующие изменения. restored может пересекаться с другими состояниями.",
+                                     including_baseline="Сумма error_counter_increases с проверкой времени сообщения. "
+                                     "Учитывает интервал от опорного снимка до начала окна. Для сравнений внутри окна см. adjacent.",
+                                     selection="activity.json → diagnosis → details → selection. eligible включает начальные "
+                                     "недоступности и новые эпизоды зарегистрированных каналов. Выдача по очереди между устройствами."))
         try:
             report=diagnosis.build(self,stats,meta,job)
+            report.update(state_counts=totals,trace_coverage=trace_info,error_counts=log)
             intro=diagnosis.introduction(report)
             stats["diagnosis"]=report
             job.local_findings=report
@@ -302,11 +337,25 @@ class Audit:
         evidence=stats["review"]["command_evidence"]
         flags=sum(bool(r["flags"]) for r in stats["review"]["channels"])
         series=stats["recurrence"]["series"]
+        def show(value):
+            return "нет данных" if value is None else str(value)
+        def utc(value):
+            return datetime.fromtimestamp(value,timezone.utc).isoformat(timespec="seconds") if value is not None else "нет снимка"
+        trace_note=("Нет попыток чтения трасс за период." if tail is None else
+                    f"Последняя попытка чтения трасс за {tail} с до конца окна.")
+        if warning:
+            trace_note+=" Внимание, последние запуски могли не попасть в отчёт."
         note=f"""# Технический аудит · HA BlackBox {meta['version']}
 
 В окне {meta['events']} записей. Отмечено разрывов или перезапусков — {meta['interruptions']}, потеряно при записи — {meta['loss']}.
 В реестре {len(registry)} сущностей и {summary['devices']} устройств. На конец окна по доступным данным {len(unavailable)} состояний unknown или unavailable.
 Получено {self.checkpoints} снимков внутри окна. Неполное начало — {meta['missing_start']}, неполный конец — {meta['missing_end']}.
+
+Последний сохранённый снимок · {utc(sample_at)}, неизвестно или недоступно · {show(bad_snapshot)}.
+На конец окна {utc(meta["end"])} с учётом последующих событий · недоступно {totals['unavailable']}, неизвестно {totals['unknown']}. Признак restored не прибавляется.
+Новых переходов в unavailable · {totals['transitions']}. Несколько переходов могут относиться к одному устройству.
+{trace_note} Запусков с ошибкой внутри шага · {traces['with_step_errors']}.
+Прирост счётчиков журнала внутри периода · {show(log["adjacent"])}, между крайними снимками · {show(log["first_last"])}, с учётом опорного снимка · {log["including_baseline"]}. Методика в overview.json → glossary.
 
 {intro}\n{diagnostic_note}
 

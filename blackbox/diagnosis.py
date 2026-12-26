@@ -2,6 +2,11 @@
 from collections import Counter,defaultdict
 import re
 if __package__:
+    from .diagnostic_metrics import settings
+else:
+    from diagnostic_metrics import settings
+
+if __package__:
     from .observation import ENTITY,ieee_id,rhythm
     from .scenarios import feedback,fault_matrix,observed_chains
     from .z2m import network_ref
@@ -413,7 +418,7 @@ def build(a,stats,meta,job):
     partial=bool(details["limits"] or limited or a.evidence.limited or len(issues)>=2500 or a.links["incomplete_files"] or
                  stats["execution"]["limited"] or stats["execution"]["config_changed"] or stats["review"]["limited"]
                  or meta.get("loss") or meta.get("interruptions") or meta.get("missing_start") or meta.get("missing_end"))
-    return dict(schema=1,details=details,site=a.site,start=meta["start"],end=meta["end"],partial=partial,
+    return dict(schema=1,details=details,analysis=settings(a.options),site=a.site,start=meta["start"],end=meta["end"],partial=partial,
                 counts=dict(counts),cards=issues,automations=records,devices=pairs,loads=loads,changes=trends,
                 z2m_nodes=nodes,edges=edges,possible_cycles=cycles,linked_commands=observed,
                 additional_unavailable=sorted(k for k,v in states.items() if k.startswith("automation.") and
@@ -432,15 +437,26 @@ def introduction(report):
     if extra:
         starts=sum(x.get("action")=="start" for x in extra.get("automatic",[]))
         lines.append(f"Автоматических сеансов MQTT, начатых в этом окне, — {starts}. Подбор и основания в details → automatic.")
-        lines.extend([f"Паспортов Zigbee {len(extra['profiles'])}. Эпизодов недоступности каналов {len(extra['episodes'])}. "
+        sel=extra.get("selection")
+        if sel:
+            lines.append(f"Сравнения каналов · показано {sel['shown']} из {sel['eligible']}, вне выборки {sel['omitted']}. "
+                         f"Охвачено устройств {sel['represented']} из {sel['devices']}. "
+                         f"Без подходящего устройства {sel['without_device']}. Счётчики по узлам в details → selection.")
+            if sel["source_limit_hits"]:
+                lines.append("Исчерпан лимит источников. Числа отражают только учтённые каналы.")
+        lines.extend([f"Паспортов Zigbee {len(extra['profiles'])}. "
                       f"Команд с назначенным датчиком обратной связи {len(extra['feedback'])}.",
                       "Для разбора отказов откройте activity.json → diagnosis → details. Отсутствие наблюдений не доказывает исправность.",
                       "Недостающие источники — "+(", ".join(extra["missing"]) or "не выявлены среди проверяемых")+"."])
     if report["partial"]:
         lines.append("Есть ограничения записи, анализа или изменения конфигурации. Проверить границы.")
-    for x in report["cards"][:20]:
+    priorities=Counter(x["priority"] for x in report["cards"])
+    lines.append(f"Карточки · P1 {priorities[1]}, P2 {priorities[2]}, P3 {priorities[3]}. "
+                 "В этом файле до 20 приоритетных карточек. Все уровни в activity.json → diagnosis → cards.")
+    visible=[x for x in report["cards"] if x["priority"]<3 or report.get("analysis",{}).get("show_observations")]
+    for x in visible[:20]:
         def clean(t):
             return re.sub(r"[^\w .,/()№%–—ёЁ-]"," ",t)
         lines.extend(["",f"### {clean(x['name'])} · {clean(x['finding'])}",clean(x["entity_id"]),
-                      clean(x["evidence"]),clean(x["next"])])
+                      clean(x["evidence"])+(f" · повторений {x['occurrences']}" if x.get("occurrences") else ""),clean(x["next"])])
     return "\n".join(lines)+"\n"

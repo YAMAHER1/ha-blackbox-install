@@ -3,6 +3,11 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 
 if __package__:
+    from .diagnostic_metrics import settings, fair_rows
+else:
+    from diagnostic_metrics import settings, fair_rows
+
+if __package__:
     from .autowatch import Fleet
     from .observation import ieee_id
     from .telemetry import obj, rows, fields
@@ -72,6 +77,9 @@ class History:
         self.segment = 0
         self.open = {}
         self.episodes = []
+        self.latest_overflow = {}
+        self.episode_counts = Counter()
+        self.uncounted = 0
         self.changes = defaultdict(list)
         self.n = 0
         self.service = deque(maxlen=600)
@@ -151,11 +159,19 @@ class History:
     def down(self, uid, t, seq):
         if uid in self.open:
             return
-        if len(self.episodes) >= 10000:
-            self.limits.add("episodes")
+        if len(self.episode_counts) >= 50000 and uid not in self.episode_counts:
+            self.limits.add("episode_sources")
+            self.uncounted += 1
             return
+        self.episode_counts[uid] += 1
         row = dict(entity_id=uid, start=t, seq=seq, segment=self.segment, outcome="open")
-        self.episodes.append(row)
+        if len(self.episodes) < 10000:
+            self.episodes.append(row)
+        else:
+            # Even after a storm of repeated transitions, keep a later rare source.
+            self.limits.add("episodes")
+            if uid in self.latest_overflow or len(self.latest_overflow) < 10000:
+                self.latest_overflow[uid] = row
         self.open[uid] = row
 
     def event(self, t, kind, body, seq, broken):
@@ -225,14 +241,39 @@ class History:
             pos=bisect_left(events,(episode["start"],episode["seq"] or 0))
             if pos<len(events) and events[pos]<(end,episode.get("end_seq",2**63)):
                 return events[pos][1]
+        # Select before expensive peer comparisons. Prefer unresolved, new and
+        # recent observations, then rotate between devices, not just entities.
         ranked={}
-        for episode in self.episodes:
-            uid = episode["entity_id"]
-            did = a.recurrence.devices.get(uid)
-            if did not in members or uid not in members[did]:
-                continue
+        limit=settings(a.options)["comparison_limit"]
+        by_device=Counter()
+        for uid,n in self.episode_counts.items():
+            did=a.recurrence.devices.get(uid)
+            if did in members and uid in members[did]:
+                by_device[did]+=n
+        pool=[]
+        for episode in [*self.episodes, *self.latest_overflow.values()]:
+            uid=episode["entity_id"]
+            did=a.recurrence.devices.get(uid)
+            if did in by_device and uid in members[did]:
+                pool.append(dict(episode,device_id=did))
+        pool.sort(key=lambda e:(e["outcome"]!="open", e["seq"] is None,
+                                -e["start"], not e["entity_id"].startswith(PRIMARY), e["entity_id"]))
+        sample_rows=fair_rows(pool,limit)
+        shown=Counter(e["device_id"] for e in sample_rows)
+        total=sum(by_device.values())
+        self.selection=dict(eligible=total, shown=len(sample_rows), omitted=total-len(sample_rows),
+                            devices=len(by_device), represented=len(shown), limit=limit,
+                            without_device=sum(self.episode_counts.values())-total,
+                            source_limit_hits=self.uncounted,
+                            by_device=[dict(device_id=d,total=n,shown=shown[d]) for d,n in by_device.items()])
+        if total>len(sample_rows):
+            self.limits.add("comparisons")
+        for row in sample_rows:
+            episode=row
+            uid=row["entity_id"]
+            did=row["device_id"]
             start, stop = episode["start"], episode.get("end", end)
-            row = dict(episode, device_id=did, duration_s=round(max(0, stop-start), 2))
+            row["duration_s"]=round(max(0, stop-start), 2)
             candidates = []
             if uid not in ranked:
                 ranked[uid]=fleet.candidates(uid,a.updated,end,include_down=True)
@@ -257,10 +298,7 @@ class History:
                 candidates.sort(key=lambda c:(c["reason"] != "owner", not bool(c["peer_mqtt_seq"]),not c["activity"]))
                 row.update(candidates[0])
             out.append(row)
-        if len(out) > 500:
-            self.limits.add("comparisons")
-        out.sort(key=lambda r:(not r.get("peer"), not r["entity_id"].startswith(PRIMARY), -r["start"]))
-        return out[:500]
+        return out
 
     def clusters(self, a, devices):
         result = []
@@ -491,7 +529,7 @@ class History:
             limited.add("recurrence")
         if any(obj(v).get("partial") for v in self.catalog.values()):
             limited.add("inventory")
-        return dict(profiles=profiles, roster=roster, episodes=episodes, clusters=groups,
+        return dict(profiles=profiles, roster=roster, episodes=episodes, selection=self.selection, clusters=groups,
                     automatic=list(self.automatic),baseline_at=self.baseline.get("at"),
                     selected=self.baseline.get("active",[]),suspects=self.baseline.get("issues",[]),
                     feedback=commands, bridge=self.bridge, messages=list(self.messages),

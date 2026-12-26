@@ -1,6 +1,6 @@
 name: HA BlackBox
 slug: ha_blackbox
-version: "0.11.2"
+version: "0.11.3"
 description: Регистрация событий и снимков Home Assistant за 72 часа
 arch: [amd64, aarch64]
 startup: application
@@ -27,6 +27,13 @@ options:
   auto_diagnostics: true
   z2m_nodes: false
   z2m_inventory: false
+  incident_window_s: 1
+  comparison_limit: 500
+  timeline_limit: 32
+  example_limit: 5
+  repeat_command_s: 30
+  trace_tail_s: 45
+  show_observations: false
 schema:
   max_mib: int(0,65536)
   reserve_mib: int(512,32768)
@@ -43,3 +50,10 @@ schema:
   z2m_buttons: "str?"
   colocated: "str?"
   critical_loads: "str?"
+  incident_window_s: int(0,10)?
+  comparison_limit: int(32,2000)?
+  timeline_limit: int(8,80)?
+  example_limit: int(1,12)?
+  repeat_command_s: int(1,120)?
+  trace_tail_s: int(5,300)?
+  show_observations: bool?

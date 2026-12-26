@@ -47,7 +47,7 @@ def logic(inv):
     names=[k for k in inv.states if k.startswith(('automation.','script.'))]
     if not ok and not names:return status('unavailable','Нет доступных файлов и состояний')
     return status('partial' if gaps or not ok or 'states' not in inv.src else 'available',
-        f"{len(names)} объектов · {ok} файлов YAML"+(f" · пропусков {gaps}" if gaps else "")+" · без полных трассировок")
+        f"{len(names)} объектов · {ok} файлов YAML"+(f" · пропусков {gaps}" if gaps else "")+" · связи по конфигурации, запуски отдельно в activity.json → traces")
 
 @module('errors','Системный журнал')
 def errors(inv):

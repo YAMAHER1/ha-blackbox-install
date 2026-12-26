@@ -7,6 +7,11 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 if __package__:
+    from .diagnostic_metrics import settings, group_id, GLOSSARY, ErrorCounts, IncidentLog
+else:
+    from diagnostic_metrics import settings, group_id, GLOSSARY, ErrorCounts, IncidentLog
+
+if __package__:
     from .audit import graph
     from .autowatch import Fleet
     from .z2m import network_ref
@@ -31,12 +36,12 @@ SCHEMA = {
     "relay": "first_on, interim_off, return_on, final_off — состояния HA. off_delay_s от ON-команды до промежуточного OFF. off_duration_s до возврата в ON.",
     "power_w": "Минимум и максимум изменений мощности за интервал команды, Вт. Один однозначный измеритель того же устройства.",
     "mqtt_live": "Количество новых не retained публикаций reading во время цикла. Не гарантирует новое измерение каждого поля.",
-    "outages": "Группы одной записи интеграции или устройства. Одновременные начала в пределах секунды. duration_s — объединение интервалов unavailable без двойного счёта.",
     "traces": "Уникальные domain + rule + run с началом в окне. Ошибки шагов входят в итоги запусков. Отсутствие подробных шагов отмечено отдельно.",
     "error_growth": "Сумма положительных изменений счётчиков сопоставимых соседних снимков строго внутри окна. Сбросы не суммируются.",
     "metrics": "blackbox — очередь и запись приложения, rss_peak_mib — максимум памяти процесса с запуска. ha_statistics — события статистики HA. host — датчики System Monitor.",
     "limits": "Счётчики ограничений. При их наличии выборка может быть неполной.",
 }
+SCHEMA.update(GLOSSARY)
 BREAKS = {"startup","shutdown","loss","disconnected","history_cleared"}
 SAFE_STATES = ("on","off","unknown","unavailable")
 BAD = ("unknown","unavailable","missing")
@@ -80,9 +85,9 @@ class Window:
         self.cycles=[]
         self.active={}
         self.waiting={}
-        self.open={}
-        self.groups={}
-        self.outages=[]
+        self.analysis=settings(options)
+        self.incidents=IncidentLog(self.analysis["incident_window_s"],12000)
+        self.last_trace=None
         self.last=None
         self.cover=dict(requested=[start,end],first=None,last=None,events=0,gaps=0,lost=0)
         self.limits=Counter()
@@ -90,9 +95,7 @@ class Window:
         self.metrics=dict(blackbox={},ha_statistics={},host={})
         self.thresholds=[]
         self.trace_names={}
-        self.previous_errors={}
-        self.growth=0
-        self.resets=0
+        self.log_counts=ErrorCounts(start)
         self.config_count=0
         self.sequence=0
         self.critical={k.strip() for k in str(options.get("critical_loads","")).split(",")}
@@ -110,23 +113,7 @@ class Window:
 
     def snapshot(self,t,src,data):
         if src=="errors":
-            if t<self.start or not isinstance(data,list):
-                return
-            current={}
-            for r in data:
-                if not isinstance(r,dict) or type(r.get("count"))!=int or not isinstance(r.get("name"),str):
-                    continue
-                first=number(r.get("first_occurred"))
-                if first is None:
-                    continue
-                key=(r["name"],first)
-                current[key]=r["count"] if key not in current else None
-            for key,n in current.items():
-                prev=self.previous_errors.get(key)
-                if n is not None and prev is not None:
-                    self.growth+=max(0,n-prev)
-                    self.resets+=int(n<prev)
-            self.previous_errors=current
+            self.log_counts.add(t,data)
             return
         if src=="entities":
             self.registry=index(data)
@@ -187,47 +174,24 @@ class Window:
                     self.limits["thresholds"]+=1
 
     def group(self,uid):
-        r=self.registry.get(uid,{})
-        if r.get("device_id") and r.get("platform") in ("mqtt","zha"):
-            return ("device",r["device_id"])
-        return ("integration",r["config_entry_id"]) if r.get("config_entry_id") else ("device",r.get("device_id") or uid)
+        return group_id(uid,self.registry.get(uid,{}))
 
     def outage(self,uid,t,seq,initial=False):
-        if uid in self.open:
-            return
-        if len(self.outages)>=12000:
-            self.limits["outages"]+=1
-            return
-        group=self.group(uid)
-        row=self.groups.get(group)
-        if not row or t-row["at"]>1 or uid in row["members"]:
-            row=dict(group=self.alias(group,"G"),at=t,initial=initial,members=set(),end=t,
-                     start=self.ref(seq) if seq else None)
-            self.groups[group]=row
-            self.outages.append(row)
-        row["members"].add(uid)
-        self.open[uid]=row
+        row=self.incidents.begin(self.group(uid),uid,t,seq,initial)
+        if row and "group" not in row:
+            row.update(group=self.alias(row["key"],"G"),start=self.ref(seq,t) if seq else None)
 
     def close(self,uid,t,seq=None):
-        row=self.open.pop(uid,None)
-        if row:
-            row["end"]=max(row["end"],t)
-            if seq:
-                row["last_recovery"]=self.ref(seq)
-            else:
-                row["open_end"]=True
+        self.incidents.close(uid,t,seq)
 
     def reset(self,t):
-        for uid in list(self.open):
-            self.close(uid,t)
+        self.incidents.stop(t)
         for row in self.active.values():
             row["interrupted"]=True
         self.active.clear()
-        self.groups.clear()
         self.launches.clear()
         self.waiting.clear()
         self.values.clear()
-        self.previous_errors.clear()
 
     def begin(self,uid,t,seq,ctx):
         if uid in self.active:
@@ -365,6 +329,7 @@ class Window:
                         row["mqtt_live"]+=1
                         row.setdefault("mqtt_first",self.ref(seq,t))
         elif kind=="trace_batch":
+            self.last_trace=t
             for r in b.get("records",[]):
                 if not isinstance(r,dict) or not self.start<=(number(r.get("start")) or 0)<=self.end:
                     continue
@@ -445,8 +410,16 @@ class Window:
             raise ValueError("Период не содержит записей")
         self.cover.update(last=self.last,events=self.sequence,missing_start=self.cover["first"]>start+65,
                           missing_end=self.last<end-65,config_snapshots=self.config_count)
-        for uid in list(self.open):
-            self.close(uid,self.last if end-self.last>65 else end)
+        # Include final stored error counters even if no HA event followed the capture.
+        while pending:
+            when,src,i=pending
+            pending=next(snaps,None)
+            if src=="errors":
+                job.check()
+                self.snapshot(when,src,decode(db.execute("SELECT payload FROM versions WHERE id=?",(i,)).fetchone()[0]))
+        self.incidents.stop(self.last if end-self.last>65 else end, "gap" if end-self.last>65 else "at_end")
+        if self.incidents.omitted:
+            self.limits["outages"]=self.incidents.omitted
         return self.finish()
 
     def finish(self):
@@ -506,36 +479,29 @@ class Window:
             e=errors[0]
             issue(2,"Ошибки при выполнении правил",f"Запусков с ошибкой — {len(errors)}. Ошибок внутри failed_conditions — {false_count['error']}. "
                   f"Пример — том {e['volume']}, №{e['seq']}.","Проверьте путь шага и действия, выполненные до ошибки.")
-        outages=defaultdict(list)
-        for r in self.outages:
-            outages[r["group"]].append(r)
         groups=[]
-        for k,events in outages.items():
-            members=set()
-            duration=0
-            right=0
-            for r in events:
-                members.update(r["members"])
-                duration+=max(0,r["end"]-max(r["at"],right))
-                right=max(right,r["end"])
+        for k,events,members,summary in self.incidents.grouped():
             first=next((r["start"] for r in events if r["start"]),None)
-            g=dict(group=k,objects=len(members),episodes=len(events),duration_s=round(duration,3),
-                   transitions=sum(len(r["members"]) for r in events if not r["initial"]),
-                   unavailable_on_snapshot=any(r["initial"] for r in events),example=first,
+            duration=summary["duration_s"]
+            g=dict(group=self.alias(k,"G"),**summary,example=first,
                    members=[self.alias(m) for m in sorted(members)[:40]])
             groups.append(g)
             if g["episodes"]>=3 or duration>600:
-                issue(2 if len(events)>2 else 3,f"{k} · недоступность",
+                issue(2 if len(events)>2 else 3,f"{g['group']} · недоступность",
                       f"Объектов — {len(members)}, эпизодов — {len(events)}, суммарно {duration/60:.1f} мин. "+
                       (f"Пример — том {first['volume']}, №{first['seq']}." if first else "Уже недоступно на снимке."),
                       "Проверьте общий источник и изменения состояний. Причина по одному совпадению неизвестна.")
         groups.sort(key=lambda g:-g["duration_s"])
         issues.sort(key=lambda r:r["priority"])
-        return dict(schema=1,profile="report",coverage=self.cover,loads=self.cycles,thresholds=self.thresholds,
+        tail=round(self.end-self.last_trace,3) if self.last_trace else None
+        trace_coverage=dict(last_read_at=self.last_trace,tail_s=tail,threshold_s=self.analysis["trace_tail_s"],
+                            warning=tail is None or tail>self.analysis["trace_tail_s"])
+        return dict(schema=1,profile="report",coverage=self.cover,trace_coverage=trace_coverage,
+                    incident_window_s=self.analysis["incident_window_s"],loads=self.cycles,thresholds=self.thresholds,
                     traces=dict(unique=len(self.traces),outcomes=dict(outcomes),without_details=no_steps,
                                 failed_conditions=dict(false_count),errors=errors),
                     mqtt=dict(self.mqtt),metrics=self.metrics,outages=groups,
-                    error_growth=self.growth,counter_resets=self.resets,limits=dict(self.limits),
+                    error_counts=self.log_counts.summary(),error_growth=self.log_counts.growth,counter_resets=self.log_counts.resets,limits=dict(self.limits),
                     issues=issues)
 
 
@@ -549,6 +515,13 @@ def publish_local(path,job,report,names,version):
           f"Фактические границы — {utc(c['first'])} — {utc(c['last'])} UTC.",
           f"Событий — {c['events']}, разрывов — {c['gaps']}, уникальных трасс — {report['traces']['unique']}.",
           "","## Что проверить",""]
+    trace=report["trace_coverage"]
+    if trace["warning"]:
+        note.insert(-3,("Чтение трасс за период не подтверждено." if trace["tail_s"] is None else
+                        f"Последнее чтение трасс за {trace['tail_s']} с до конца. Поздние запуски могли не попасть в отчёт."))
+    count=report["error_counts"]
+    note.insert(-3,"Прирост счётчиков журнала между снимками внутри периода · "+
+                (str(count["adjacent"]) if count["adjacent"] is not None else "нет сопоставимых данных")+".")
     for row in report["issues"]:
         note.extend([f"### {row['title']}",row["evidence"],row["next"],""])
     if not report["issues"]:

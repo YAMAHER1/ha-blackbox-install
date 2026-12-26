@@ -103,13 +103,14 @@ def summary(path,store,job,db,start,end,count):
     report=window.execute(db,decode,initial)
     if report["coverage"]["events"]!=count:
         raise ValueError("Изменился состав записей")
-    extra=publish_local(path,job,report,window.names,"0.11.2")
+    extra=publish_local(path,job,report,window.names,"0.11.3")
     return report,extra
 
 def write_zip(path,store,job,db,start,end,mark,volume=None):
     audit=Audit() if job.mode=="audit" else None
+    if audit:audit.set_window(start)
     public=Filter(store.path.parent) if job.mode=="github" else None
-    meta=dict(schema=5,version="0.11.2",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
+    meta=dict(schema=5,version="0.11.3",profile="github-filtered" if public else "local-audit" if audit else "local-extended",time="Unix UTC",start=start,end=end,mark=mark,
         generated=datetime.now(timezone.utc).isoformat(),complete=False,parts=[],events=0,
         legacy_events=0,loss=0,first=None,last=None,interruptions=0,
         limitations=["Без исходных пакетов Zigbee. Таблицы отражают кеш ZHA, точный возраст неизвестен.",

@@ -5,6 +5,11 @@ import secrets
 from contextlib import closing
 
 if __package__:
+    from .diagnostic_metrics import ANALYSIS, BOUNDS
+else:
+    from diagnostic_metrics import ANALYSIS, BOUNDS
+
+if __package__:
     from .observation import ENTITY, IEEE, button_topics, ieee_id
     from .vault import atomic
 else:
@@ -13,12 +18,17 @@ else:
 
 
 DEFAULTS = dict(trace_capture=True, auto_diagnostics=True, z2m_nodes=False, z2m_inventory=False, feedback="", z2m_buttons="", colocated="",
-                critical_loads="", wifi_channel_entity="")
+                critical_loads="", wifi_channel_entity="", **ANALYSIS)
 
 
 def validate(key, value):
     if key not in DEFAULTS:
         raise ValueError("Неизвестный параметр диагностики.")
+    if key in BOUNDS:
+        _, lo, hi = BOUNDS[key]
+        if type(value) is not int or not lo <= value <= hi:
+            raise ValueError(f"Допустимы целые числа от {lo} до {hi}.")
+        return value
     if isinstance(DEFAULTS[key], bool):
         if type(value) is not bool:
             raise ValueError("Ожидается переключатель.")
@@ -110,7 +120,18 @@ class Preferences:
             raise RuntimeError("Настройки изменились в другой вкладке. Проверьте значения и повторите.")
         changes = dict(self.overrides)
         connect=False
-        if key == "auto_setup":
+        if key == "analysis":
+            if value == "ha":
+                for option in ANALYSIS:
+                    changes.pop(option, None)
+            else:
+                if not isinstance(value, str) or len(value) > 1024:
+                    raise ValueError("Неверный формат параметров анализа.")
+                values = json.loads(value)
+                if not isinstance(values, dict) or set(values) != set(ANALYSIS):
+                    raise ValueError("Нужен полный набор параметров анализа.")
+                changes.update({k: validate(k, v) for k, v in values.items()})
+        elif key == "auto_setup":
             fleet=rec.bridge.auto.fleet
             expected=rec.bridge.base or (fleet.suggested if fleet else "")
             if not expected or value!=expected or rec.bridge.scanning():
@@ -156,7 +177,7 @@ class Preferences:
         if diff & {"z2m_inventory","auto_diagnostics","colocated","critical_loads"} and hasattr(rec,"refresh_diagnostics"):
             rec.refresh_diagnostics.set()
         if diff and hasattr(rec,"emit"):
-            rec.emit("collection_status", {k:(new[k] if type(new[k]) is bool else len(new[k].split(",")) if new[k] else 0)
+            rec.emit("collection_status", {k:(new[k] if type(new[k]) in (bool,int) else len(new[k].split(",")) if new[k] else 0)
                                            for k in sorted(diff)})
         return self.public()
 

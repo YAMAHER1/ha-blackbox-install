@@ -190,7 +190,7 @@ select{max-width:100%;min-width:0;font:inherit;font-size:16px;min-height:46px;ba
 <main>
 <header>
  <svg class="wave" viewBox="0 0 34 32" aria-hidden="true"><path d="M3 14v4M10 8v16M17 3v26M24 10v12M31 14v4"/></svg>
- <div><h1>HA BlackBox</h1><small>0.11.2</small></div>
+ <div><h1>HA BlackBox</h1><small>0.11.3</small></div>
  <span class="status warn" role="status" id="status">Подключение…</span>
 </header>
 <section id="home">
@@ -527,7 +527,7 @@ const graphText=g=>g.points.at(-1)[1]+" "+g.unit;
 const visibleGroups=()=>overview?.groups.filter(g=>g.key!=="_recording")||[];
 const incidents=()=>overview?.groups.flatMap(g=>g.events.map(e=>({...e,group:g}))).sort((a,b)=>b.at-a.at)||[];
 const eventCount=()=>overview?.groups.reduce((n,g)=>n+g.count,0)||0;
-const noteGroup=g=>g.count?"События · "+g.count:g.unavailable?"Недоступно · "+g.unavailable:g.unknown?"Неизвестно · "+g.unknown:g.issue?"Ошибка загрузки":g.measured?g.basic?"Базовая проверка":"Есть данные":Object.keys(g.info).length?"Телеметрия":"Нет показаний";
+const noteGroup=g=>g.count?"Группы · "+g.count:g.unavailable?"Недоступно · "+g.unavailable:g.unknown?"Неизвестно · "+g.unknown:g.issue?"Ошибка загрузки":g.measured?g.basic?"Базовая проверка":"Есть данные":Object.keys(g.info).length?"Телеметрия":"Нет показаний";
 const channelID=g=>JSON.stringify([g.key,g.source,g.name,g.unit]);
 function openGroup(g){push({kind:"device",group:g})}
 function linkGroup(g,full=false){
@@ -563,7 +563,7 @@ function renderHome(){
   b.append(node("b","",title),node("small","",e?[e.group.title,e.name,stamp(e.at*1000)].filter(Boolean).join(" · "):"Состояние сервера и записи"));
   hero.append(b);
  }
- const ix=node("div","index");ix.append(node("span","","Интеграции · "+list.length),node("span","","События · "+eventCount()));
+ const ix=node("div","index");ix.append(node("span","","Интеграции · "+list.length),node("span","","Группы · "+eventCount()));
  summary.append(ix);
  const lines=node("div","stack");
  list.slice(0,5).forEach(g=>lines.append(linkGroup(g)));
@@ -637,16 +637,21 @@ function inspect(back=false){
     pager.append(p,node("span","",(s.page+1)+" / "+Math.ceil(list.length/size)),n);add(pager);
    }
    if(s.kind==="map")add(node("small","","Связи с Home Assistant по реестрам. Физические маршруты Zigbee доступны в расширенном режиме."));
-   if(s.kind==="timeline"&&eventCount()>list.length)add(node("small","","Показано до 32 последних событий на интеграцию. Остальные доступны в аудите."));
+   if(s.kind==="timeline"&&eventCount()>list.length)add(node("small","","Виден список групп · "+list.length+" из "+eventCount()+". Лимит на интеграцию · "+overview.analysis.timeline_limit+". Все записи остаются в журнале."));
    add(button("Сервер и запись"+(overview.notes.length?" · есть ограничения":""),()=>push({kind:"server"})),
        advanced("Расширенный режим"),advanced("Зафиксировать происшествие","incidents"));
   }else if(s.kind==="server"){
    const dt=t=>t?stamp(t*1000):"Нет данных";
    add(pairs([["Прочитано записей",overview.stats.events||0],["Перерывы",overview.stats.gaps||0],
       ["Начало записи в окне",dt(overview.first)],["Последняя запись",dt(overview.last)],
-      ["Снимок состояний",dt(overview.observed.states)],["Реестр сущностей",dt(overview.observed.entities)]]));
+      ["Сохранённый снимок",dt(overview.snapshot_at)],["Недоступно или неизвестно на снимке",overview.snapshot_bad],
+      ["Итог с изменениями до",dt(overview.end)],["Проверено состояний в реестре",overview.groups.reduce((n,g)=>n+g.measured,0)],
+      ["Недоступно или неизвестно в реестре",overview.groups.reduce((n,g)=>n+g.unavailable+g.unknown,0)],
+      ["От последнего чтения трасс до конца",overview.trace_tail_s==null?"Нет данных":overview.trace_tail_s+" с"],["Реестр сущностей",dt(overview.observed.entities)]]));
    if(overview.notes.length)add(box("Ограничения",overview.notes.join(" "),true));
-   add(advanced("Сервер, база и диагностика","health"),advanced("Наблюдать до события","watchBox"));
+   add(box("Как читать числа","Снимок охватывает все полученные состояния. Итог пульта относится к сущностям зарегистрированных интеграций с учётом последующих событий. Полный итог есть в техническом аудите."),
+       advanced("Лента и технический аудит","analysisSettings"),
+       advanced("Сервер, база и диагностика","health"),advanced("Наблюдать до события","watchBox"));
   }else if(s.kind==="device"){
    const g=s.group, info=g.info;
    const graphs=overview.graphs.filter(c=>c.key===g.key);
@@ -663,7 +668,7 @@ function inspect(back=false){
     if(channelID(overview.graphs.find(c=>channelID(c)===picked)||overview.graphs[0])!==channelID(graph))add(button("Показать на пульте",()=>{picked=channelID(graph);renderHome();home()}));
    }else if(["esphome","zha","zigbee2mqtt"].includes(g.key))add(box("Нет замеров сигнала","За выбранное время показаний нет. Проверьте, передаёт ли устройство RSSI или LQI в Home Assistant."));
    const counts=[["Устройства в реестре",g.devices],["Сущности с состоянием",g.measured+" из "+g.entities],
-     ["Недоступно",g.unavailable],["Состояние неизвестно",g.unknown],["События за период",g.count]];
+     ["Недоступно",g.unavailable],["Состояние неизвестно",g.unknown],["Группы замечаний",g.count],["Эпизоды в группах",g.occurrences]];
    const types={loaded:"загружено",setup_error:"ошибка запуска",setup_retry:"повтор запуска",not_loaded:"не загружено",migration_error:"ошибка переноса",failed_unload:"ошибка остановки"};
    for(const [type,n] of Object.entries(g.entries))counts.push(["Записи HA · "+(Object.hasOwn(types,type)?types[type]:type),n]);
    if(info.lastChange)counts.push(["Последнее изменение",stamp(info.lastChange*1000)]);
@@ -686,7 +691,7 @@ function inspect(back=false){
    const records=node("div","stack");
    for(const e of g.events)records.append(eventButton({...e,group:g}));
    if(g.events.length)add(records);
-   if(g.count>g.events.length)add(node("small","","Показаны последние 32 события этой интеграции."));
+   if(g.count>g.events.length)add(node("small","","Показано групп · "+g.events.length+" из "+g.count+". Остальные события доступны в аудите."));
    add(pairs(counts));
    if(g.affected.length)add(box("Последние доступные состояния",g.affected.map(a=>a.name+" · "+(a.state==="unknown"?"неизвестно":"недоступно")).join(", ")));
    if(g.basic)add(node("small","","Базовая проверка по реестру и состояниям HA. Специального анализа протокола нет."));
@@ -696,18 +701,32 @@ function inspect(back=false){
    if(["automation","script"].includes(g.key))add(advanced("Проверить правила в аудите","periodBox"));
    if(overview.notes.length)add(node("small","",overview.notes.join(" ")));
   }else if(s.kind==="event"){
-   const e=s.event;
+   const e=s.event, samples=e.examples||[],sample=samples[s.sample||0]||e;
+   const ts=t=>stamp(t*1000)+":"+pad(new Date(t*1000).getSeconds());
+   const duration=t=>t<60?Math.round(t*10)/10+" с":(t>=3600?Math.floor(t/3600)+" ч ":"")+Math.floor(t%3600/60)+" мин "+Math.floor(t%60)+" с";
    add(node("h3","",e.title),node("p","",[e.group.title,e.name].filter(Boolean).join(" · ")),
-    pairs([["Событие",stamp(e.at*1000)],["Состояние вернулось",e.until?stamp(e.until*1000):null]]),
+       pairs([["Эпизоды за период",e.episodes],["Затронуто сущностей",e.objects],["Переходы в недоступность",e.transitions],
+              ["Время недоступности группы",e.duration_s==null?null:duration(e.duration_s)],
+              ["Уже недоступно на снимке",e.initial_episodes||null],["Открыто на конец периода",e.open_at_end||null],
+              ["Прерваны разрывом записи",e.interrupted||null],["С неизвестным исходом",e.unknown_end||null],
+              ["Начало первого эпизода",e.episodes>1?ts(e.first_at):null]]));
+   if(e.episodes>1){
+    const select=node("select");select.setAttribute("aria-label","Пример для выгрузки");
+    samples.forEach((v,i)=>select.append(new Option(ts(v.at)+(v.seq?" · №"+v.seq:""),i,false,i===(s.sample||0))));
+    select.onchange=()=>{s.sample=Number(select.value);inspect();$("view").querySelector("select").focus()};
+    add(node("small","","Последние примеры · "+samples.length+" из "+e.episodes+". Выберите эпизод для выгрузки."),select);
+   }
+   add(pairs([["Выбранный эпизод",samples.length>1?null:ts(sample.at)],["Запись",samples.length<=1&&sample.seq?"№"+sample.seq:null],
+              ["Состояние вернулось",sample.until?ts(sample.until):null],["Был недоступен в начале окна",sample.initial?"Да":null]]),
     node("p","",e.detail),box("Что проверить",e.advice,true),
-    button("Выгрузить этот эпизод",()=>openFiles(e),"primary"),advanced("Наблюдать до события","watchBox"));
+    button("Выгрузить этот эпизод",()=>openFiles(sample),"primary"),advanced("Наблюдать до события","watchBox"));
   }
  }
  show("inspect","prev");
  if(back&&s.focus>=0)view.querySelectorAll("button,a,select")[s.focus]?.focus({preventScroll:true});
 }
 function eventButton(e){
- return row(e.title,()=>push({kind:"event",event:e}),{desc:[stamp(e.at*1000).slice(0,5),e.group.title,e.name].filter(Boolean).join(" · "),at:e.at});
+ return row(e.title,()=>push({kind:"event",event:e}),{desc:[stamp(e.at*1000).slice(0,5),e.group.title,e.name,e.episodes>1?"эпизодов "+e.episodes:""].filter(Boolean).join(" · "),at:e.at});
 }
 function openFiles(e){
  source="files";
