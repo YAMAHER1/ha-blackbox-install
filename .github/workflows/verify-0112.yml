@@ -1,0 +1,54 @@
+name: Build and verify HA BlackBox 0.11.2
+on:
+  push:
+    branches: ['downloads/v0.11.2']
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the release package against the source tree
+        run: |
+          set -euo pipefail
+          (cd downloads && sha256sum --check SHA256SUMS-0.11.2.txt)
+          unzip -q downloads/HA-BlackBox-0.11.2.zip -d package
+          diff -r blackbox package/blackbox
+          cmp LICENSE package/LICENSE
+          cmp THIRD_PARTY.md package/THIRD_PARTY.md
+      - name: Build from the Home Assistant application directory
+        run: |
+          docker build --pull -t blackbox-check package/blackbox
+          docker run --rm --network none blackbox-check python -c "import main, panel, brief, archive, overview"
+      - name: Test release notes, privacy, timing, 72 hours, diagnostics and archive integrity
+        run: |
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 blackbox-check python -m unittest discover -s tests -v
+      - name: Start the packaged application with an isolated data volume
+        run: |
+          set -euo pipefail
+          docker run -d --name bb-test --network none --tmpfs /data -e SUPERVISOR_TOKEN=test blackbox-check sh -c 'echo "{\"max_mib\":128,\"reserve_mib\":0,\"disk_guard\":false}" > /data/options.json && exec python -u main.py'
+          trap 'docker logs bb-test; docker rm -f bb-test' EXIT
+          for i in {1..25}; do
+            if docker exec bb-test python -c 'import socket; socket.create_connection(("127.0.0.1",8099),1).close()' 2>/dev/null; then
+              docker exec bb-test test -s /data/events.db
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Check upgrades from all 15 pinned versions on isolated test data
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/upgrade-tests"
+          "$RUNNER_TEMP/upgrade-tests/bin/python" -m pip install -r blackbox/requirements.txt
+          "$RUNNER_TEMP/upgrade-tests/bin/python" -m tools.check_upgrades
