@@ -77,6 +77,110 @@ progress{width:100%;accent-color:var(--act);height:12px}
  .time{font-size:30px}
  h2{font-size:14px}
 }
+:root{
+ --canvas:#f5eee6;--bg:#fffaf2;--ink:#302725;--sub:#705f54;--hair:#e7d9ca;--well:#f5ece1;
+ --act:#b63620;--tone:#f3e8d9;--on:#fffbf6;--ok:#286149;--warn:#a4321d;--warm:#ffebda;
+ --screen:#462720;--trace:#ffb48c;--pale:#f1d6c6;--white:#fff9ee;--ease-out:cubic-bezier(.23,1,.32,1)
+}
+@media(prefers-color-scheme:dark){
+ :root{--canvas:#191615;--bg:#292320;--ink:#fff5e9;--sub:#d7c1af;--hair:#4c413a;--well:#372d28;
+ --act:#ff9e7a;--tone:#45352d;--on:#37130a;--ok:#a5d9ae;--warn:#ffaf8a;--warm:#4e2f24;--screen:#3b201b}
+}
+body{padding:clamp(8px,3vh,36px) 10px 24px;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(100%,464px);box-shadow:0 12px 40px #3a241819;--pad:20px;padding:0 0 15px;border:none;border-radius:22px}
+header{margin:0;background:var(--screen);border-radius:22px 22px 0 0;padding:14px var(--pad) 10px;color:var(--white)}
+header small,.screen small{color:var(--pale)}
+.status,.status.warn{color:var(--white);text-align:right}
+.status:before{background:#a9e3b2;box-shadow:none}
+.status.warn:before{background:var(--trace)}
+.wave{width:29px;height:29px;color:var(--trace);stroke-width:3.7}
+main>section{padding:16px var(--pad) 0;grid-template-columns:minmax(0,1fr);gap:13px}
+#progress{padding:20px var(--pad)}
+#home{padding-top:0;gap:12px}
+#offline{margin:10px var(--pad)}
+.screen{background:var(--screen);margin:0 calc(-1 * var(--pad));padding:0 var(--pad) 14px;color:var(--white)}
+.scope,.metric,.index,.pair,.graph-label,.pager{display:flex;align-items:center;justify-content:space-between;gap:9px}
+.scope h2{font-size:15px;font-weight:550;min-width:0}
+#period{padding:0;flex-direction:row;background:transparent;color:var(--pale);font-size:13px;gap:6px;flex-shrink:0;min-height:44px}
+#period svg{width:15px;height:15px}
+.screen button:focus-visible{outline-color:var(--white)}
+#range{font-size:12px;margin-top:5px}
+#hero{display:grid;grid-template-columns:minmax(0,1fr)}
+#hero button{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;width:100%;padding:0 0 5px;text-align:left;background:transparent;color:var(--white);justify-items:stretch}
+#hero b{font-size:22px;font-weight:620;letter-spacing:-.03em}
+.metric{flex-wrap:wrap}
+#hero .metric b{font-size:32px}
+.metric small{font-weight:550}
+#hero .graphic{color:var(--trace)}
+.graphic{display:block;width:100%;height:83px;overflow:visible;color:var(--act)}
+#hero .graphic{height:66px}
+.graphic .gridline{stroke:currentColor;opacity:.22;stroke-dasharray:3 5}
+.graphic path,.graphic line{vector-effect:non-scaling-stroke}
+.graphic circle{fill:currentColor;stroke:none}
+.index{color:var(--sub);font-size:13px;font-weight:600;margin-bottom:4px}
+#summary,#view,.stack{display:grid;grid-template-columns:minmax(0,1fr)}
+#view{gap:12px}
+h3{margin:0;font-size:17px;font-weight:640;letter-spacing:-.02em}
+#summary>.notice{margin:5px 0 3px;padding:8px 11px;font-size:12px}
+.stack .row{width:100%;min-height:46px;padding:10px 1px;background:transparent;color:var(--ink);border-radius:0;text-align:left;gap:10px;justify-content:flex-start;font-weight:580}
+.stack .row+.row,.pair+.pair{border-top:1px solid var(--hair)}
+.stack .row .sym{width:18px;height:18px;color:var(--act)}
+.stack .row .end{color:var(--sub);width:15px;height:15px;transform:rotate(180deg)}
+.stack .row .copy{display:grid;min-width:0;flex:1;gap:4px}
+.stack .row .meta{flex-shrink:0;max-width:45%;font-size:12px;font-weight:510;color:var(--sub);text-align:right}
+.stack .row .flag,.flag{color:var(--warn)}
+.stack .row time{font-weight:500;min-width:40px;color:var(--sub);font-size:12px}
+.duo,.map,.tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.duo button{min-height:49px;gap:8px;padding:10px 5px}
+.duo button:first-child{color:var(--ink)}
+.duo svg{width:17px;height:17px}
+.github{min-height:24px;font-size:12px}
+button,a{transition:transform 150ms var(--ease-out);touch-action:manipulation}
+button:hover,a:hover,.primary:hover{box-shadow:none}
+button:active,a:active{transform:none}
+button:enabled:active:not(:focus-visible),a:active{transform:scale(.977)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline-offset:1px}
+#toHome{background:none;min-width:44px}
+#caption{text-align:center}
+.pair{font-size:13px;min-height:35px}
+.pair span{color:var(--sub)}
+.pair b{font-weight:600;text-align:right}
+.tabs{grid-template-columns:repeat(3,minmax(0,1fr));background:var(--well);padding:4px;border-radius:13px;gap:3px}
+.tabs button{font-size:13px;color:var(--sub);background:none;min-height:42px;padding:6px 3px}
+.tabs [aria-pressed=true]{color:var(--ink);background:var(--bg);box-shadow:0 1px 5px #41241318}
+#view .line-link{background:transparent;font-size:13px;padding:4px 8px;min-height:44px}
+#view .line-link,.top .back{color:var(--act)}
+#view .info,#view .notice{font-size:14px}
+#view .map{--gutter:46px;column-gap:var(--gutter);position:relative;padding:6px 0;row-gap:12px}
+.map:before{content:"";position:absolute;top:44px;bottom:44px;left:50%;width:1px;background:var(--act)}
+.map button{display:grid;gap:5px;align-content:center;position:relative;color:var(--ink);background:var(--well);padding:8px 6px;min-height:76px}
+.map button:after{content:"";height:1px;position:absolute;width:calc(var(--gutter)/2 + 1px);background:var(--act);top:50%;left:100%}
+.map button:nth-child(even):after{left:auto;right:100%}
+.map .hub{position:absolute;inset:calc(50% - 18px) auto auto calc(50% - 18px);width:36px;height:36px;display:grid;place-items:center;border-radius:11px;background:var(--act);color:var(--on);z-index:1}
+.pager button{padding:6px 13px;min-width:44px}
+select{max-width:100%;min-width:0;font:inherit;font-size:16px;min-height:46px;background:var(--well);color:var(--ink);border:1px solid var(--hair);border-radius:10px;padding:8px}
+#exportPeriod{display:grid;background:var(--well);color:var(--ink)}
+.energy{display:flex;gap:4px;align-items:end;height:72px;margin:6px 0}
+.energy span{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;gap:3px;text-align:center;font-size:11px;color:var(--sub)}
+.energy i{background:var(--sub);border-radius:2px 2px 0 0}
+.energy .active i{background:var(--act)}
+@media(hover:hover) and (pointer:fine){button:enabled:hover,a:hover{box-shadow:inset 0 0 0 1px currentColor}.row:enabled:hover{box-shadow:none;color:var(--act)}}
+@media(prefers-reduced-motion:reduce){button,a{transition:none!important}button:enabled:active:not(:focus-visible),a:active{transform:none}}
+@media(max-width:375px){
+ body{padding:7px 5px 17px}
+ main{--pad:13px}
+ .duo button{gap:5px;font-size:13px}
+ .stack .row{gap:6px;font-size:13.5px}
+ .stack .row .meta{font-size:11.5px}
+ .wave{width:24px;height:24px}
+ h1{font-size:16px}
+ .tabs button{font-size:12px}
+ .energy{gap:2px}
+ .scope h2{font-size:14px}
+ #hero .metric b{font-size:26px}
+ #period{font-size:12px;gap:3px}
+ .map button{font-size:13px}
+}
 </style>
 </head>
 <body>
@@ -85,22 +189,39 @@ progress{width:100%;accent-color:var(--act);height:12px}
 </defs></svg>
 <main>
 <header>
- <svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" stroke="none" fill="currentColor"/><path d="M7 21h6l3-9 5 17 4-13 2 5h6" stroke="var(--on)" stroke-width="2.35"/></svg>
- <div><h1>HA BlackBox</h1><small>0.11.1</small></div>
+ <svg class="wave" viewBox="0 0 34 32" aria-hidden="true"><path d="M3 14v4M10 8v16M17 3v26M24 10v12M31 14v4"/></svg>
+ <div><h1>HA BlackBox</h1><small>0.11.2</small></div>
  <span class="status warn" role="status" id="status">Подключение…</span>
 </header>
 <section id="home">
- <button id="period">
-  <span>Выбрать период</span>
-  <span class="time"><b id="duration">72 часа</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+ <div class="screen">
+  <div class="scope">
+   <h2 id="subject">Состояние дома</h2>
+   <button id="period" aria-label="Выбрать период"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><b id="duration">72 часа</b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+  <div id="hero"></div>
   <small id="range"></small>
- </button>
- <button class="primary export" id="audit" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/><circle cx="10.5" cy="13" r="2.8"/><path d="m12.5 15 3 3"/></svg>Выгрузить технический аудит</button>
- <button class="export" id="report" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c2 2 5 3 8 3v7c0 5-4 8-8 10-4-2-8-5-8-10V5c3 0 6-1 8-3Z"/><path d="m9 12 2 2 4-4"/></svg>Выгрузить обезличенные данные</button>
+ </div>
+ <div id="summary" aria-live="polite"></div>
+ <div class="duo">
+  <button id="checks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Диагностика</button>
+  <button class="primary" id="files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Выгрузить</button>
+ </div>
  <div class="github" aria-disabled="true">
   <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" style="fill:currentColor;stroke:none"><path d="M12 .7A11.55 11.55 0 0 0 8.36 23.2c.58.1.79-.25.79-.56v-2.17c-3.22.7-3.9-1.37-3.9-1.37-.52-1.34-1.28-1.69-1.28-1.69-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.71 1.25 3.37.95.1-.75.4-1.25.73-1.54-2.57-.29-5.27-1.29-5.27-5.72 0-1.27.45-2.3 1.19-3.11-.12-.3-.52-1.47.11-3.07 0 0 .98-.31 3.18 1.19a11 11 0 0 1 5.79 0c2.21-1.5 3.18-1.19 3.18-1.19.64 1.6.23 2.77.12 3.07a4.49 4.49 0 0 1 1.19 3.11c0 4.45-2.71 5.42-5.29 5.71.42.36.79 1.07.79 2.15v3.2c0 .31.21.67.8.56A11.55 11.55 0 0 0 12 .7Z"/></svg>Подключить GitHub
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg>
  </div>
+</section>
+<section id="inspect" hidden>
+ <div class="top"><button class="back" id="prev"><svg aria-hidden="true"><use href="#back"/></svg>Назад</button><h2 id="caption">Диагностика</h2><button id="toHome" aria-label="В главное меню"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-8 9 8v11H3Z M9 21v-8h6v8"/></svg></button></div>
+ <div id="view"></div>
+</section>
+<section id="exports" hidden>
+ <div class="top"><button class="back" id="returnFiles"><svg aria-hidden="true"><use href="#back"/></svg>Назад</button><h2 id="exportTitle">Выгрузить</h2></div>
+ <button id="exportPeriod"></button>
+ <button class="primary export" id="audit" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/><circle cx="10.5" cy="13" r="2.8"/><path d="m12.5 15 3 3"/></svg>Выгрузить технический аудит</button>
+ <button class="export" id="report" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2c2 2 5 3 8 3v7c0 5-4 8-8 10-4-2-8-5-8-10V5c3 0 6-1 8-3Z"/><path d="m9 12 2 2 4-4"/></svg>Выгрузить обезличенные данные</button>
+ <small>Аудит содержит имена и настройки. Для передачи выберите обезличенную сводку и проверьте её перед отправкой.</small>
 </section>
 <section id="picker" hidden>
  <div class="top"><button class="back" data-back><svg aria-hidden="true"><use href="#back"/></svg>Назад</button><h2>Выбрать период</h2></div>
@@ -162,7 +283,8 @@ let ident=null,timer,revision=0,connected=false,sending=false,initiated=false,so
 function show(id,focus){
  page=id;
  document.querySelectorAll("main>section").forEach(s=>s.hidden=s.id!==page);
- if(focus)$(focus).focus({preventScroll:true});
+ if(focus)$(focus)?.focus({preventScroll:true});
+ if(id!=="home")window.scrollTo(0,0);
 }
 function updateHome(){
  $("duration").textContent=title(selection);
@@ -171,9 +293,12 @@ function updateHome(){
  $("build").disabled=!connected||sending;
 }
 function home(){
+ if(page==='exports'||page==='result')lastHome='files';
  if(sending||page==="progress")return;
  ident=null;initiated=false;
- updateHome();show("home",source);
+ clip=null;launch=null;historyStack=[];
+ updateHome();show("home",source==="period"?"period":lastHome);
+ if(connected&&(!overview||Date.now()-fetched>60000))loadOverview();
 }
 function displayDraft(){
  const custom=!draft.minutes;
@@ -199,7 +324,7 @@ function editDates(){
  fields();
 }
 $("period").onclick=()=>{
- source="period";draft={...selection};
+ pickerFrom=page;source="period";draft={...selection};
  if(draft.minutes)displayDraft();else editDates();
  $("localTime").textContent="Время этого устройства · "+Intl.DateTimeFormat().resolvedOptions().timeZone;
  show("picker");
@@ -213,12 +338,13 @@ for(const [minutes,label] of presets){
 }
 $("custom").onclick=()=>{if(draft.minutes)editDates()};
 $("from").oninput=$("until").oninput=fields;
-$("apply").onclick=()=>{displayDraft();if(!$("apply").disabled){selection={...draft};home()}};
-for(const btn of document.querySelectorAll("[data-back]"))btn.onclick=home;
-document.addEventListener("keydown",ev=>{if(ev.key==="Escape"&&page!=="home")home()});
+$("apply").onclick=()=>{displayDraft();if(!$("apply").disabled){selection={...draft};overview=null;fault="";fetched=0;ticket++;controller?.abort();renderHome();
+ if(pickerFrom==="exports")openFiles();else home()}};
+for(const btn of document.querySelectorAll("[data-back]"))btn.onclick=cancelView;
+document.addEventListener("keydown",ev=>{if(ev.key==="Escape"&&page!=="home")cancelView()});
 function confirmMode(name){
- source=mode=name;
- const full=mode==="audit",span=windowFor(selection);
+ source=mode=name;launch=clip||selection;
+ const full=mode==="audit",span=windowFor(launch);
  $("heading").textContent=full?"Технический аудит":"Обезличенные данные";
  $("filename").textContent=full?"AUDIT.zip":"REPORT.zip";
  $("span").textContent=interval(span);
@@ -237,7 +363,7 @@ function startProgress(){
  show("progress");
  $("phase").textContent="Подготовка…";
  $("meter").removeAttribute("value");
- $("workingRange").textContent=interval(windowFor(selection));
+ $("workingRange").textContent=interval(windowFor(launch||selection));
  $("cancel").disabled=true;
 }
 function result(s,error){
@@ -267,8 +393,8 @@ async function request(data){
 $("build").onclick=async()=>{
  if(sending||page!=="confirm")return;
  sending=true;revision++;clearTimeout(timer);feedback("");startProgress();
- const m=selection.minutes;
- const period=m?(m<60?{minutes:m}:{hours:m/60}):{hours:0,start:selection.start/1000,end:selection.end/1000};
+ const m=launch.minutes;
+ const period=m?(m<60?{minutes:m}:{hours:m/60}):{hours:0,start:launch.start/1000,end:launch.end/1000};
  try{
   const r=await request({action:mode,confirm:mode,limit:0,...period});
   if(!r.ident)throw Error("Обновите страницу и повторите выгрузку.");
@@ -293,6 +419,9 @@ function render(s){
  }
  if(page==="result"&&!$("save").hidden&&(s.ident!==ident||!s.download)){
   result(null,"Файл больше недоступен. Сформируйте архив заново.");
+ }
+ if(page==="home"&&!s.active&&(!fetched||(selection.minutes&&Date.now()-fetched>90000))&&!document.activeElement?.closest("#summary,#hero")){
+  fetched=Date.now();loadOverview();
  }
  if(page!=="progress")return;
  if(ident!==s.ident){result(null,"Выгрузка изменилась. Выберите период заново.");return}
@@ -320,7 +449,291 @@ async function poll(){
   if(seq===revision)timer=setTimeout(poll,page==="progress"?900:connected?9000:3000);
  }
 }
-updateHome();poll();
+// Local owner data is never added to either export by this view.
+let overview=null, ticket=0, controller, fetched=0, historyStack=[], clip=null, launch=null;
+let picked=null, lastHome="checks", pickerFrom="home", fileFrom="home", fault="";
+const paths={
+ esphome:"M2 8q10-8 20 0M5 12q7-6 14 0M8 16q4-4 8 0M12 20h.1",
+ zha:"M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+ matter:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+ mqtt:"M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14M8 8a6 6 0 0 0 0 8M16 8a6 6 0 0 1 0 8M11 12h2",
+ modbus:"M4 3v4m4-4v4M2 7h8v3a4 4 0 0 1-8 0ZM6 14v4a3 3 0 0 0 6 0V6a3 3 0 0 1 6 0v4M14 17h8v-3a4 4 0 0 0-8 0Zm2 0v4m4-4v4",
+ house:"M3 11 12 3l9 8v10H3zM10 21v-7h4v7",
+ server:"M3 3h18v7H3zM3 14h18v7H3zM6 6h1M6 17h1",
+ activity:"M2 12h5l3-9 4 18 3-9h5",
+ gear:"M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M11 16v4",
+ other:"M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"
+};
+function node(tag,cls="",value){
+ const el=document.createElement(tag);el.className=cls;
+ if(value!=null)el.textContent=String(value);
+ return el;
+}
+function icon(key,cls="sym"){
+ const ns="http://www.w3.org/2000/svg",s=document.createElementNS(ns,"svg"),p=document.createElementNS(ns,"path");
+ s.setAttribute("class",cls);s.setAttribute("viewBox","0 0 24 24");s.setAttribute("aria-hidden","true");
+ p.setAttribute("d",cls==="end"?"M15 6l-6 6 6 6":Object.hasOwn(paths,key)?paths[key]:paths.other);
+ s.append(p);return s;
+}
+function button(label,fn,cls=""){
+ const b=node("button",cls,label);b.type="button";b.onclick=fn;return b;
+}
+function row(title,fn,{desc="",value="",mark=false,symbol="",at=0}={}){
+ const b=button("",fn,"row"),copy=node("span","copy",title);
+ if(at)b.append(node("time","",stamp(at*1000).slice(-5)));
+ else if(symbol)b.append(icon(symbol));
+ if(desc)copy.append(node("small","",desc));
+ b.append(copy);
+ if(value)b.append(node("span","meta"+(mark?" flag":""),value));
+ b.append(icon("","end"));return b;
+}
+function box(title,desc,warn=false){
+ const el=node("div",warn?"notice":"info");el.append(node("b","",title),node("p","",desc));return el;
+}
+function pairs(list){
+ const el=node("div");
+ for(const [label,val] of list)if(val!=null){
+  const pair=node("div","pair");pair.append(node("span","",label),node("b","",val));el.append(pair);
+ }
+ return el;
+}
+function advanced(text,anchor=""){
+ const a=node("a","",text);a.href="./?view=advanced"+(anchor?"#"+anchor:"");return a;
+}
+function plot(channel){
+ const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+ svg.setAttribute("class","graphic");svg.setAttribute("viewBox","0 0 400 90");svg.setAttribute("preserveAspectRatio","none");
+ const pts=channel.points,vs=pts.map(p=>p[1]),min=Math.min(...vs),max=Math.max(...vs);
+ const pad=Math.max(3,(max-min)*.1);
+ const x=t=>4+392*(t-overview.start)/(overview.end-overview.start);
+ const y=v=>83-76*(v-min+pad)/(max-min+2*pad);
+ function draw(tag,attrs){
+  const el=document.createElementNS(svg.namespaceURI,tag);
+  for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+  svg.append(el);
+ }
+ svg.setAttribute("role","img");svg.setAttribute("aria-label",channel.name+" от "+min+" до "+max+" "+channel.unit);
+ for(const h of [12,45,78])draw("path",{d:"M0 "+h+"H400",class:"gridline"});
+ let path="";
+ pts.forEach(([at,v,segment],i)=>{
+  const gap=i===0||segment!==pts[i-1][2]||overview.breaks?.some(t=>t>pts[i-1][0]&&t<=at);
+  path+=(gap?"M":"L")+x(at)+" "+y(v)+" ";
+ });
+ draw("path",{d:path,stroke:"currentColor","stroke-width":2.1,fill:"none"});
+ for(const [at,v] of pts)draw("circle",{cx:x(at),cy:y(v),r:pts.length<14?3.7:1.75});
+ return svg;
+}
+const graphText=g=>g.points.at(-1)[1]+" "+g.unit;
+const visibleGroups=()=>overview?.groups.filter(g=>g.key!=="_recording")||[];
+const incidents=()=>overview?.groups.flatMap(g=>g.events.map(e=>({...e,group:g}))).sort((a,b)=>b.at-a.at)||[];
+const eventCount=()=>overview?.groups.reduce((n,g)=>n+g.count,0)||0;
+const noteGroup=g=>g.count?"События · "+g.count:g.unavailable?"Недоступно · "+g.unavailable:g.unknown?"Неизвестно · "+g.unknown:g.issue?"Ошибка загрузки":g.measured?g.basic?"Базовая проверка":"Есть данные":Object.keys(g.info).length?"Телеметрия":"Нет показаний";
+const channelID=g=>JSON.stringify([g.key,g.source,g.name,g.unit]);
+function openGroup(g){push({kind:"device",group:g})}
+function linkGroup(g,full=false){
+ return row(g.title,()=>openGroup(g),{symbol:g.key,mark:g.issue,value:noteGroup(g),desc:full?"Устройств "+g.devices+" · сущностей "+g.entities:""});
+}
+function detailHeading(g){
+ const unit=g.unit==="LQI"?"LQI":g.key==="esphome"?"Сигнал ESPHome":"Уровень сигнала";
+ return unit+" · "+g.name;
+}
+function renderHome(){
+ const hero=$("hero"),summary=$("summary");
+ hero.replaceChildren();summary.replaceChildren();
+ $("subject").textContent="Состояние дома";
+ if(!overview){
+  hero.append(node("b","",fault?"Сводка недоступна":"Проверяем записи…"));
+  summary.append(node("small","",fault||"Читаем доступные данные Home Assistant."));
+  if(fault)summary.append(button("Повторить проверку",loadOverview));return;
+ }
+ const list=visibleGroups(),graphs=overview.graphs;
+ const channel=graphs.find(g=>channelID(g)===picked)||graphs[0];
+ if(channel){
+  const group=list.find(g=>g.key===channel.key);
+  $("subject").textContent=detailHeading(channel);
+  const b=button("",()=>{if(group)push({kind:"device",group,graph:channelID(channel)})});
+  const metric=node("span","metric");
+  metric.append(node("b","",graphText(channel)),node("small","",stamp(channel.points.at(-1)[0]*1000)));
+  b.append(metric,plot(channel));
+  hero.append(b);
+ }else{
+  const e=incidents()[0],issue=list.find(g=>g.issue);
+  const title=e?e.title:issue?issue.title+" · "+noteGroup(issue):!overview.last?"Записей нет":!list.length?"Ожидаем реестры":overview.notes.length?"Неполные данные":"В журнале без замечаний";
+  const b=button("",()=>e?push({kind:"event",event:e}):issue?openGroup(issue):push({kind:"server"}));
+  b.append(node("b","",title),node("small","",e?[e.group.title,e.name,stamp(e.at*1000)].filter(Boolean).join(" · "):"Состояние сервера и записи"));
+  hero.append(b);
+ }
+ const ix=node("div","index");ix.append(node("span","","Интеграции · "+list.length),node("span","","События · "+eventCount()));
+ summary.append(ix);
+ const lines=node("div","stack");
+ list.slice(0,5).forEach(g=>lines.append(linkGroup(g)));
+ if(list.length>5)lines.append(row("Все интеграции · "+list.length,()=>push({kind:"list"})));
+ summary.append(lines);
+ if(overview.notes.length)summary.append(button("Неполные данные · подробнее",()=>push({kind:"server"}),"notice"));
+}
+async function loadOverview(){
+ const cur=++ticket;
+ controller?.abort();controller=new AbortController();
+ const signal=controller.signal;
+ const timeout=setTimeout(()=>controller?.signal===signal&&controller.abort(),19000);
+ const [a,b]=windowFor(selection);
+ try{
+  const r=await fetch("./overview?start="+a/1000+"&end="+b/1000,{cache:"no-store",signal});
+  if(!r.ok)throw Error(r.status===503?(await r.text()).slice(0,140):"Обновите страницу или выберите другой период.");
+  const data=await r.json();
+  if(cur!==ticket||page!=="home")return;
+  overview=data;fault="";fetched=Date.now();renderHome();
+ }catch(e){
+  if(cur!==ticket||page!=="home")return;
+  fault=e.name==="AbortError"?"Сводка заняла слишком много времени. Выберите меньший период.":e.message;
+  overview=null;fetched=Date.now();renderHome();
+ }finally{clearTimeout(timeout)}
+}
+function push(next){
+ source='checks';
+ const active=document.activeElement;
+ if(page==="home"){historyStack=[];lastHome=active?.id||"checks"}
+ else if(historyStack.length)historyStack.at(-1).focus=[...$("view").querySelectorAll("button,a,select")].indexOf(active);
+ historyStack.push(next);inspect();
+}
+function inspect(back=false){
+ const view=$("view"),s=historyStack.at(-1);
+ view.replaceChildren();
+ const add=(...elements)=>view.append(...elements);
+ $("caption").textContent=({list:"Диагностика",timeline:"Лента",map:"Схема",device:s.group?.title,event:"Событие",server:"Сервер и запись"})[s.kind];
+ if(!overview){
+  add(box("Сводка пока недоступна",fault||"Вернитесь в главное меню и дождитесь завершения проверки."),advanced("Расширенный режим"));
+ }else{
+  const scope=interval([overview.start*1000,overview.end*1000]);
+  add(node("small","",scope));
+  if(["list","map","timeline"].includes(s.kind)){
+   const tabs=node("div","tabs");
+   for(const [k,label] of [["list","Список"],["map","Схема"],["timeline","Лента"]]){
+    const b=button(label,()=>{s.kind=k;s.page=0;inspect();$("view").querySelector('[aria-pressed=true]').focus()});
+    b.setAttribute("aria-pressed",String(k===s.kind));tabs.append(b);
+   }
+   add(tabs);
+   const blocks=node("div",s.kind==="map"?"map":"stack");
+   const list=s.kind==="timeline"?incidents():visibleGroups();
+   const size=s.kind==="map"?6:8;
+   s.page=s.page||0;
+   const items=list.slice(size*s.page,size*(s.page+1));
+   for(const item of items){
+    if(s.kind==="map"){
+     const b=button(item.title,()=>openGroup(item));b.append(node("small",item.issue?"flag":"",noteGroup(item)));blocks.append(b);
+    }else if(s.kind==="list")blocks.append(linkGroup(item,true));
+    else blocks.append(eventButton(item));
+   }
+   if(s.kind==="map"&&items.length>1){
+    const hub=node("div","hub");hub.append(icon("house"));blocks.append(hub);
+   }
+   if(items.length)add(blocks);
+   else add(node("p","",s.kind==="timeline"?"В доступной части журнала событий проверки нет.":"Интеграции пока не определены. Проверьте снимки HA."));
+   if(list.length>size){
+    const pager=node("div","pager");
+    const go=dir=>{s.page+=dir;inspect()};
+    const p=button("Назад",()=>go(-1)),n=button("Далее",()=>go(1));
+    p.disabled=!s.page;n.disabled=(s.page+1)*size>=list.length;
+    pager.append(p,node("span","",(s.page+1)+" / "+Math.ceil(list.length/size)),n);add(pager);
+   }
+   if(s.kind==="map")add(node("small","","Связи с Home Assistant по реестрам. Физические маршруты Zigbee доступны в расширенном режиме."));
+   if(s.kind==="timeline"&&eventCount()>list.length)add(node("small","","Показано до 32 последних событий на интеграцию. Остальные доступны в аудите."));
+   add(button("Сервер и запись"+(overview.notes.length?" · есть ограничения":""),()=>push({kind:"server"})),
+       advanced("Расширенный режим"),advanced("Зафиксировать происшествие","incidents"));
+  }else if(s.kind==="server"){
+   const dt=t=>t?stamp(t*1000):"Нет данных";
+   add(pairs([["Прочитано записей",overview.stats.events||0],["Перерывы",overview.stats.gaps||0],
+      ["Начало записи в окне",dt(overview.first)],["Последняя запись",dt(overview.last)],
+      ["Снимок состояний",dt(overview.observed.states)],["Реестр сущностей",dt(overview.observed.entities)]]));
+   if(overview.notes.length)add(box("Ограничения",overview.notes.join(" "),true));
+   add(advanced("Сервер, база и диагностика","health"),advanced("Наблюдать до события","watchBox"));
+  }else if(s.kind==="device"){
+   const g=s.group, info=g.info;
+   const graphs=overview.graphs.filter(c=>c.key===g.key);
+   const graph=graphs.find(c=>channelID(c)===(s.graph||picked))||graphs[0];
+   if(graph){
+    const select=node("select");select.setAttribute("aria-label","Датчик сигнала");
+    graphs.forEach((v,i)=>select.append(new Option(v.name+" · "+v.unit,i,false,v===graph)));
+    select.onchange=()=>{picked=s.graph=channelID(graphs[Number(select.value)]);renderHome();inspect();$("view").querySelector("select").focus()};
+    if(graphs.length>1)add(select);else add(node("h3","",graph.name));
+    const display=node("div","info"),read=graph.points.at(-1);
+    display.append(node("b","",graphText(graph)+" · "+stamp(read[0]*1000)),plot(graph),
+     node("small","","Точек на графике · "+graph.points.length+" · "+(graph.unit==="LQI"?"Чем выше, тем лучше приём у этого устройства.":"Чем ближе к нулю, тем сильнее сигнал.")));
+    add(display);
+    if(channelID(overview.graphs.find(c=>channelID(c)===picked)||overview.graphs[0])!==channelID(graph))add(button("Показать на пульте",()=>{picked=channelID(graph);renderHome();home()}));
+   }else if(["esphome","zha","zigbee2mqtt"].includes(g.key))add(box("Нет замеров сигнала","За выбранное время показаний нет. Проверьте, передаёт ли устройство RSSI или LQI в Home Assistant."));
+   const counts=[["Устройства в реестре",g.devices],["Сущности с состоянием",g.measured+" из "+g.entities],
+     ["Недоступно",g.unavailable],["Состояние неизвестно",g.unknown],["События за период",g.count]];
+   const types={loaded:"загружено",setup_error:"ошибка запуска",setup_retry:"повтор запуска",not_loaded:"не загружено",migration_error:"ошибка переноса",failed_unload:"ошибка остановки"};
+   for(const [type,n] of Object.entries(g.entries))counts.push(["Записи HA · "+(Object.hasOwn(types,type)?types[type]:type),n]);
+   if(info.lastChange)counts.push(["Последнее изменение",stamp(info.lastChange*1000)]);
+   if(info.nodes)counts.push(["Узлы ZHA",info.nodes],["Соседи указаны у",info.neighbors],["Маршруты указаны у",info.routes],["Снимок сети",stamp(info.snapshot*1000)]);
+   if(info.brokerAt)counts.push(["Мост → MQTT",info.broker?"Подключён":"Нет связи"],["Отчёт моста",stamp(info.brokerAt*1000)]);
+   if(info.haLag!=null)counts.push(["Задержка HA → BlackBox, макс.",info.haLag+" с"]);
+   if(info.bridgeAt)counts.push(["Мост",info.bridge],["Отчёт",stamp(info.bridgeAt*1000)]);
+   if(info.lastReading)counts.push(["Сообщение устройства",stamp(info.lastReading*1000)]);
+   if(info.energy){
+    counts.push(["Замер эфира",stamp(info.radioAt*1000)],["Канал Zigbee",info.channel],["Канал Wi-Fi",info.wifi_channel]);
+    const energy=node("div","energy");
+    for(const [ch,val] of Object.entries(info.energy)){
+     const col=node("span",+ch===info.channel?"active":""),bar=node("i");
+     bar.style.height=Math.min(100,Math.max(0,val||0))*.7+"%";
+     col.append(bar,document.createTextNode(ch));col.title=val==null?"Нет замера":val+"%";energy.append(col);
+    }
+    add(node("h3","","Энергия на каналах Zigbee"),energy);
+   }
+   if(g.issue)add(box("Что проверить",g.guide,true));
+   const records=node("div","stack");
+   for(const e of g.events)records.append(eventButton({...e,group:g}));
+   if(g.events.length)add(records);
+   if(g.count>g.events.length)add(node("small","","Показаны последние 32 события этой интеграции."));
+   add(pairs(counts));
+   if(g.affected.length)add(box("Последние доступные состояния",g.affected.map(a=>a.name+" · "+(a.state==="unknown"?"неизвестно":"недоступно")).join(", ")));
+   if(g.basic)add(node("small","","Базовая проверка по реестру и состояниям HA. Специального анализа протокола нет."));
+   if(!g.measured&&!graphs.length&&!Object.keys(info).length)add(node("small","","Нет подтверждённых измерений. По этим данным нельзя оценить исправность."));
+   if(g.key==="mqtt")add(node("small","","Задержка относится к доставке событий HA. Данные брокера видны только по доступным отчётам моста."));
+   if(["zha","zigbee2mqtt"].includes(g.key))add(advanced("Карта и маршруты Zigbee","net"),advanced("Радиоэфир и сравнение","rf"));
+   if(["automation","script"].includes(g.key))add(advanced("Проверить правила в аудите","periodBox"));
+   if(overview.notes.length)add(node("small","",overview.notes.join(" ")));
+  }else if(s.kind==="event"){
+   const e=s.event;
+   add(node("h3","",e.title),node("p","",[e.group.title,e.name].filter(Boolean).join(" · ")),
+    pairs([["Событие",stamp(e.at*1000)],["Состояние вернулось",e.until?stamp(e.until*1000):null]]),
+    node("p","",e.detail),box("Что проверить",e.advice,true),
+    button("Выгрузить этот эпизод",()=>openFiles(e),"primary"),advanced("Наблюдать до события","watchBox"));
+  }
+ }
+ show("inspect","prev");
+ if(back&&s.focus>=0)view.querySelectorAll("button,a,select")[s.focus]?.focus({preventScroll:true});
+}
+function eventButton(e){
+ return row(e.title,()=>push({kind:"event",event:e}),{desc:[stamp(e.at*1000).slice(0,5),e.group.title,e.name].filter(Boolean).join(" · "),at:e.at});
+}
+function openFiles(e){
+ source="files";
+ clip=e?{start:e.at*1000-900000,end:Math.min(now(),e.at*1000+900000)}:null;
+ fileFrom=e?"inspect":"home";
+ $("exportTitle").textContent=e?"Выгрузить эпизод":"Выгрузить";
+ $("exportPeriod").textContent=(e?"До 15 мин до и после события":"Выбрать период · "+title(selection))+" · "+interval(windowFor(clip||selection));
+ $("exportPeriod").disabled=!!e;
+ show("exports","audit");
+}
+function cancelView(){
+ if(page==="progress"||sending)return;
+ if(page==="inspect"){
+  historyStack.pop();
+  if(historyStack.length)inspect(true);else home();
+ }else if(page==="exports"&&fileFrom==="inspect"){clip=null;inspect()}
+ else if(page==="confirm")show("exports",mode);
+ else if(page==="picker"&&pickerFrom==="exports")openFiles();
+ else home();
+}
+$("checks").onclick=()=>push({kind:"list"});
+$("files").onclick=()=>openFiles();
+$("exportPeriod").onclick=()=>$("period").click();
+$("prev").onclick=$("returnFiles").onclick=cancelView;
+$("toHome").onclick=home;
+renderHome();updateHome();poll();
 </script>
 </body>
 </html>

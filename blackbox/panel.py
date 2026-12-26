@@ -12,12 +12,14 @@ from datetime import datetime,timezone,timedelta
 from pathlib import Path
 from aiohttp import web,ClientError
 if __package__:
+    from .overview import build as owner_view
     from .archive import assemble,read
     from .preferences import choices
     from .paths import history
     from .mesh import build_view,zha_map
     from .github_export import Export,send,PublishError
 else:
+    from overview import build as owner_view
     from archive import assemble,read
     from preferences import choices
     from paths import history
@@ -603,8 +605,30 @@ def panel(rec,peer="172.30.32.2",options=None):
             report=job.report if job and job.download else None,
             transfer="./transfer/"+job.ident if job and job.download else "",
             download="./download/"+job.ident if job and job.download else "",link=job.link if job else ""))
+    overview_lock=asyncio.Lock()
+    async def overview(req):
+        try:
+            start,end=float(req.query["start"]),float(req.query["end"])
+        except (ValueError, KeyError):
+            raise web.HTTPBadRequest(text="Укажите начало и конец периода.")
+        if not 0 < start < end <= time.time()+1 or end-start > 72*3600+0.001:
+            raise web.HTTPBadRequest(text="Период должен быть в прошлом и не длиннее 72 часов.")
+        def loaded():
+            return rec.stop or rec.q.qsize()>=max(1,rec.q.maxsize//10) or bool(job and job.active)
+        if loaded() or overview_lock.locked():
+            raise web.HTTPServiceUnavailable(text="Идёт запись или выгрузка. Повторите проверку позже.")
+        async with overview_lock:
+            try:
+                data=await asyncio.to_thread(owner_view,store,start,end,loaded)
+                return web.json_response(data)
+            except (TimeoutError, sqlite3.Error):
+                raise web.HTTPServiceUnavailable(text="Проверка приостановлена. Попробуйте меньший период.")
+            except (ValueError, TypeError, KeyError, AttributeError, OSError):
+                raise web.HTTPServiceUnavailable(text="Снимок пока недоступен. Повторите проверку позже.")
+    app.router.add_get("/overview",overview)
     async def index(req):
-        body=Path(__file__).with_name("ui.html").read_text(encoding="utf8")
+        view="advanced.html" if req.query.get("view")=="advanced" else "ui.html"
+        body=Path(__file__).with_name(view).read_text(encoding="utf8")
         body=body.replace("@TOKEN@",csrf)
         return web.Response(text=body,content_type="text/html")
     async def windows(req):
